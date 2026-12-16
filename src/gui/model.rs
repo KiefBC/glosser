@@ -1,0 +1,291 @@
+use std::{sync::Arc, time::Duration};
+
+use chrono::{DateTime, Utc};
+use tokio::{runtime::Builder, sync::Mutex, time::timeout};
+use twitch_miner::{
+    core::{
+        inventory::{DropsCampaign, TimedDrop},
+        twitch::{AuthState, TwitchClient},
+    },
+    settings::Settings,
+    utils::{create_nonce, CHARS_HEX_LOWER},
+};
+
+#[derive(Clone, Debug)]
+pub struct Dashboard {
+    pub campaigns: Vec<Campaign>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Campaign {
+    pub id: String,
+    pub name: String,
+    pub game: String,
+    pub status: String,
+    pub linked: bool,
+    pub ends_at: String,
+    pub drops: Vec<Reward>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Reward {
+    pub id: String,
+    pub name: String,
+    pub minutes: i32,
+    pub required: i32,
+    pub claimed: bool,
+    pub claimable: bool,
+}
+
+pub fn load_inventory() -> Result<Dashboard, String> {
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Could not start the inventory loader.")?;
+    let result = runtime.block_on(async {
+        let mut client = TwitchClient::new("./cookies".into(), Settings::load());
+        authenticate(&mut client).await?;
+        client.gql_limiter.spawn_reset_task();
+        let twitch = Arc::new(Mutex::new(client));
+        refresh(&twitch, Duration::from_secs(30)).await
+    });
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result.map_err(str::to_owned)
+}
+
+async fn authenticate(client: &mut TwitchClient) -> Result<(), &'static str> {
+    let mut auth = AuthState::new();
+    let token = auth
+        .get_auth_token_from_cookie(&client.cookies_path)
+        .filter(|token| !token.trim().is_empty())
+        .ok_or("Run `twitch-miner auth` or set TWITCH_AUTH_TOKEN to load your inventory.")?;
+    let user_id = timeout(Duration::from_secs(10), auth.validate_token(client, &token))
+        .await
+        .map_err(|_| "Twitch sign-in verification timed out. Try again.")?
+        .map_err(|_| "Could not verify your Twitch sign-in. Try again.")?
+        .ok_or("Session unverified. Run `twitch-miner auth` or update TWITCH_AUTH_TOKEN.")?;
+    auth.user_id = Some(user_id);
+    auth.access_token = Some(token);
+    auth.device_id = Some(create_nonce(CHARS_HEX_LOWER, 32));
+    *client.auth_state.write() = auth;
+    Ok(())
+}
+
+async fn refresh(
+    twitch: &Arc<Mutex<TwitchClient>>,
+    limit: Duration,
+) -> Result<Dashboard, &'static str> {
+    twitch.lock().await.set_self_arc(Arc::clone(twitch)).await;
+    let result = timeout(limit, TwitchClient::refresh_inventory(twitch)).await;
+    let (inventory, maintenance) = {
+        let mut client = twitch.lock().await;
+        client.self_arc.write().await.take();
+        client.campaigns.clear();
+        client.drops.clear();
+        (
+            std::mem::take(&mut client.inventory),
+            client.mnt_task.take(),
+        )
+    };
+    if let Some(task) = maintenance {
+        task.abort();
+        let _ = task.await;
+    }
+    result
+        .map_err(|_| "Loading Twitch inventory timed out. Try again.")?
+        .map_err(|_| "Could not load your Twitch inventory. Try again.")?;
+    Ok(Dashboard::from_inventory(inventory, Utc::now()))
+}
+
+impl Dashboard {
+    fn from_inventory(mut inventory: Vec<DropsCampaign>, now: DateTime<Utc>) -> Self {
+        let schedule = |campaign: &DropsCampaign| {
+            if !campaign.valid || now >= campaign.ends_at {
+                (2, campaign.ends_at, "Expired")
+            } else if now < campaign.starts_at {
+                (1, campaign.starts_at, "Upcoming")
+            } else {
+                (0, campaign.ends_at, "Active")
+            }
+        };
+        inventory
+            .sort_unstable_by(|a, b| schedule(a).cmp(&schedule(b)).then_with(|| a.id.cmp(&b.id)));
+        let campaigns = inventory
+            .into_iter()
+            .map(|campaign| {
+                let (_, _, status) = schedule(&campaign);
+                let mut drops: Vec<_> = campaign
+                    .timed_drops
+                    .into_values()
+                    .map(|drop| Reward::from_drop(drop, campaign.ends_at))
+                    .collect();
+                drops.sort_unstable_by(|a, b| {
+                    a.required.cmp(&b.required).then_with(|| a.id.cmp(&b.id))
+                });
+                Campaign {
+                    id: campaign.id,
+                    name: campaign.name,
+                    game: campaign.game.name,
+                    status: status.to_owned(),
+                    linked: campaign.linked,
+                    ends_at: campaign.ends_at.format("%b %-d, %H:%M UTC").to_string(),
+                    drops,
+                }
+            })
+            .collect();
+        Self {
+            campaigns,
+            updated_at: now.format("%H:%M:%S UTC").to_string(),
+        }
+    }
+}
+
+impl Reward {
+    fn from_drop(drop: TimedDrop, ends_at: DateTime<Utc>) -> Self {
+        let minutes = drop.current_minutes();
+        let claimable = drop.base.can_claim(ends_at);
+        let name = if drop.base.name.trim().is_empty() {
+            drop.base.rewards_text(", ")
+        } else {
+            drop.base.name
+        };
+        Self {
+            id: drop.base.id,
+            name,
+            minutes,
+            required: drop.required_minutes,
+            claimed: drop.base.is_claimed,
+            claimable,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use wiremock::{matchers::method, Mock, MockServer, Request, ResponseTemplate};
+
+    fn client(server: &MockServer) -> Arc<Mutex<TwitchClient>> {
+        let mut client = TwitchClient::new("".into(), Settings::load());
+        client.gql_endpoint = server.uri();
+        client.auth_state.write().user_id = Some(42);
+        client.auth_state.write().access_token = Some("fixture-only".into());
+        Arc::new(Mutex::new(client))
+    }
+
+    #[tokio::test]
+    async fn loads_ordered_snapshot_and_releases_client() {
+        let server = MockServer::start().await;
+        let now = Utc::now();
+        let start = now - chrono::Duration::hours(1);
+        let end = now + chrono::Duration::hours(1);
+        let campaign = |id: &str, start: DateTime<Utc>, end: DateTime<Utc>| {
+            json!({
+                "id": id, "name": "Winter", "startAt": start, "endAt": end, "status": "ACTIVE",
+                "game": {"id": "12", "displayName": "Example"},
+                "self": {"isAccountConnected": true}, "allow": {"channels": null},
+                "timeBasedDrops": []
+            })
+        };
+        let reward = |id: &str, required: i32, progress: Value| {
+            json!({
+                "id": id, "startAt": start, "endAt": end, "requiredMinutesWatched": required,
+                "benefitEdges": [{"benefit": {"name": "Hat"}}], "self": progress
+            })
+        };
+        let mut active = campaign("live", start, end);
+        active["timeBasedDrops"] = json!([
+            reward(
+                "ready",
+                60,
+                json!({"dropInstanceID": "reward-id", "currentMinutesWatched": 60})
+            ),
+            reward(
+                "done",
+                15,
+                json!({"isClaimed": true, "dropInstanceID": "claimed-id"})
+            ),
+            reward("watching", 30, json!({"currentMinutesWatched": 7}))
+        ]);
+        let data = json!({
+            "gameEventDrops": [],
+            "dropCampaignsInProgress": [
+                campaign("past", start - chrono::Duration::hours(2), start),
+                campaign("soon", end, end + chrono::Duration::hours(2)),
+                active
+            ]
+        });
+        Mock::given(method("POST"))
+            .respond_with(move |request: &Request| {
+                let body = request.body_json::<Value>().unwrap();
+                let user = match body[0]["operationName"].as_str() {
+                    Some("Inventory") => json!({"inventory": data}),
+                    Some("ViewerDropsDashboard") => json!({"dropCampaigns": []}),
+                    _ => return ResponseTemplate::new(400),
+                };
+                ResponseTemplate::new(200).set_body_json(json!([{"data": {"currentUser": user}}]))
+            })
+            .mount(&server)
+            .await;
+        let twitch = client(&server);
+        let dashboard = refresh(&twitch, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(Arc::strong_count(&twitch), 1);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert!(dashboard.updated_at.ends_with(" UTC"));
+        let campaigns = dashboard.campaigns;
+        assert_eq!(
+            campaigns
+                .iter()
+                .map(|c| c.status.as_str())
+                .collect::<Vec<_>>(),
+            ["Active", "Upcoming", "Expired"]
+        );
+        let live = &campaigns[0];
+        assert_eq!(live.id, "live");
+        assert_eq!(live.name, "Winter");
+        assert_eq!(live.game, "Example");
+        assert!(live.linked);
+        assert_eq!(live.ends_at, end.format("%b %-d, %H:%M UTC").to_string());
+        let drops = &live.drops;
+        assert_eq!(drops.len(), 3);
+        assert_eq!(drops[0].id, "done");
+        assert_eq!(drops[0].name, "Hat");
+        assert_eq!(drops[0].minutes, 15);
+        assert!(drops[0].claimed && !drops[0].claimable);
+        assert_eq!((drops[1].minutes, drops[1].required), (7, 30));
+        assert!(!drops[1].claimed && !drops[1].claimable);
+        assert!(!drops[2].claimed && drops[2].claimable);
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_releases_client_and_hides_response_details() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"errors": [{"message": "fixture-only"}]}
+            ])))
+            .mount(&server)
+            .await;
+        let twitch = client(&server);
+        let error = refresh(&twitch, Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!(error, "Could not load your Twitch inventory. Try again.");
+        assert_eq!(Arc::strong_count(&twitch), 1);
+    }
+
+    #[tokio::test]
+    async fn timeout_releases_client() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(2)))
+            .mount(&server)
+            .await;
+        let twitch = client(&server);
+        let error = refresh(&twitch, Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(error.contains("timed out"));
+        assert_eq!(Arc::strong_count(&twitch), 1);
+    }
+}
