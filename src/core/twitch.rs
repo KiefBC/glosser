@@ -597,10 +597,18 @@ impl WatchTimer {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventoryStatus {
+    Pending,
+    Ready,
+    Failed,
+}
+
 /// Main Twitch client
 pub struct TwitchClient {
     pub state: Arc<RwLock<State>>,
     pub state_change: Arc<Notify>,
+    updates: tokio::sync::watch::Sender<InventoryStatus>,
     pub client_type: ClientInfo,
     pub session: Option<Client>,
     pub auth_state: Arc<RwLock<AuthState>>,
@@ -662,6 +670,7 @@ impl TwitchClient {
         Self {
             state: Arc::new(RwLock::new(State::Idle)),
             state_change: Arc::new(Notify::new()),
+            updates: tokio::sync::watch::Sender::new(InventoryStatus::Pending),
             client_type: client_type::android_app(),
             session: None,
             auth_state,
@@ -1068,6 +1077,7 @@ impl GqlTransport {
 impl TwitchClient {
     async fn commit_inventory(&mut self, inventory: Vec<DropsCampaign>) -> Result<()> {
         self.inventory = inventory;
+        self.progress_revision += 1;
         for campaign in &mut self.inventory {
             campaign.settings = Some(self.settings.clone());
         }
@@ -1075,7 +1085,7 @@ impl TwitchClient {
         self.campaigns.clear();
         self.drops.clear();
         for index in 0..self.inventory.len() {
-            self.sync_campaign(index);
+            self.index_campaign(index);
         }
         self.drop_progress
             .write()
@@ -1123,6 +1133,7 @@ impl TwitchClient {
 
         // Restart maintenance task (Python: twitch.py:1611-1613)
         self.start_maintenance_task().await;
+        self.updates.send_replace(InventoryStatus::Ready);
 
         Ok(())
     }
@@ -1527,6 +1538,18 @@ impl TwitchClient {
         Ok(auth_state)
     }
 
+    pub fn inventory_revision(&self) -> u64 {
+        self.progress_revision
+    }
+
+    pub fn subscribe_updates(&self) -> tokio::sync::watch::Receiver<InventoryStatus> {
+        self.updates.subscribe()
+    }
+
+    fn notify_update(&self) {
+        self.updates.send_modify(|_| {});
+    }
+
     /// Change application state
     pub fn change_state(&self, state: State) {
         let mut current_state = self.state.write();
@@ -1535,6 +1558,7 @@ impl TwitchClient {
         }
         drop(current_state);
         self.state_change.notify_waiters();
+        self.notify_update();
     }
 
     /// Get current state
@@ -1735,6 +1759,7 @@ impl TwitchClient {
 
     fn set_watching(&self, channel_id: i64, name: Option<&str>) {
         *self.watching_channel.write() = Some(channel_id);
+        self.notify_update();
         if let Some(name) = name {
             self.print(&format!("Watching: {}", name));
         }
@@ -1743,9 +1768,8 @@ impl TwitchClient {
     /// Stop watching the current channel.
     /// Mirrors Python's stop_watching (twitch.py:1119).
     pub fn stop_watching(&self) {
-        {
-            let mut watching = self.watching_channel.write();
-            *watching = None;
+        if self.watching_channel.write().take().is_some() {
+            self.notify_update();
         }
     }
 
@@ -1987,7 +2011,10 @@ impl TwitchClient {
                                 warn!("Failed to save state after inventory fetch: {}", e);
                             }
                         }
-                        Err(e) => error!("Failed to fetch inventory: {}", e),
+                        Err(e) => {
+                            error!("Failed to fetch inventory: {}", e);
+                            client.updates.send_replace(InventoryStatus::Failed);
+                        }
                     }
                     client.change_state(State::GamesUpdate);
                 }
@@ -2472,6 +2499,11 @@ impl TwitchClient {
     }
 
     fn sync_campaign(&mut self, index: usize) {
+        self.index_campaign(index);
+        self.notify_update();
+    }
+
+    fn index_campaign(&mut self, index: usize) {
         let campaign = &self.inventory[index];
         self.progress_revision += 1;
         self.campaigns.insert(campaign.id.clone(), campaign.clone());

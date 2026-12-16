@@ -1,5 +1,6 @@
 use crate::{
     inventory::{progress, Filter},
+    mining::Miner,
     model::{Campaign, Reward},
     Glosser,
 };
@@ -339,6 +340,73 @@ fn details(campaign: &Campaign) -> Div {
 }
 
 impl Glosser {
+    fn mining_bar(&self, cx: &Context<Self>) -> Div {
+        let active = matches!(self.miner, Miner::Active { .. });
+        let target = crate::mining::target(&self.settings, &self.inventory);
+        let enabled = active || (self.miner.can_start(&self.inventory) && target.is_ok());
+        let scope = match target {
+            Ok(Some(game)) => format!("Target · {game}"),
+            Ok(None) => "Using saved game preferences".into(),
+            Err(reason) => reason.to_owned(),
+        };
+        let (message, button, tint) = match &self.miner {
+            Miner::Stopped => (scope.as_str(), "Start mining", MUTED),
+            Miner::Active { status, .. } => (status.as_str(), "Stop mining", MINT),
+            Miner::Stopping => ("Ending session…", "Stopping…", GOLD),
+            Miner::Failed(message) => (*message, "Start mining", GOLD),
+        };
+        row()
+            .h(px(54.))
+            .flex_none()
+            .px_5()
+            .gap_3()
+            .bg(rgb(RAIL))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(tint)))
+            .child(
+                label(message.to_owned(), 13., if active { TEXT } else { tint })
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                label(
+                    if active {
+                        "Auto-claim on"
+                    } else {
+                        "Mining automatically claims rewards"
+                    },
+                    12.,
+                    MUTED,
+                )
+                .flex_none(),
+            )
+            .child(
+                row()
+                    .id("toggle-mining")
+                    .flex_none()
+                    .h(px(31.))
+                    .rounded_md()
+                    .px_4()
+                    .bg(rgb(if !enabled || active { SURFACE } else { IRIS }))
+                    .text_color(rgb(if !enabled {
+                        MUTED
+                    } else if active {
+                        TEXT
+                    } else {
+                        INK
+                    }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|el| el.bg(rgb(if active { LINE } else { 0xd1bcff })))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_mining(cx)))
+                    })
+                    .child(button),
+            )
+    }
+
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let loading = self.inventory.loading;
         let failed = self.inventory.error.is_some();
@@ -352,12 +420,19 @@ impl Glosser {
             .border_color(rgb(LINE))
             .child(jewel())
             .child(label("Twitch Drops", 19., TEXT).font_weight(FontWeight::BOLD))
-            .child(div().h(px(16.)).w_px().bg(rgb(LINE)))
-            .child(
-                row()
-                    .gap_1p5()
-                    .child(icon(IconName::Eye, 14., MUTED))
-                    .child(label("Read only", 12., MUTED)),
+            .when_some(
+                match &self.miner {
+                    Miner::Active { connected, .. } => Some(*connected),
+                    _ => None,
+                },
+                |el, connected| {
+                    let (text, color) = if connected {
+                        ("WebSocket connected", MINT)
+                    } else {
+                        ("WebSocket offline", GOLD)
+                    };
+                    el.child(label(text, 12., color).flex_none())
+                },
             )
             .child(div().flex_1())
             .when_some(updated, |el, time| {
@@ -375,12 +450,15 @@ impl Glosser {
                     .bg(rgb(SURFACE))
                     .border_1()
                     .border_color(rgb(LINE))
-                    .when(!loading, |el| {
+                    .when(!loading && !matches!(self.miner, Miner::Stopping), |el| {
                         el.cursor_pointer()
                             .hover(|el| el.bg(rgb(LINE)))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                             .child(icon(IconName::Redo, 15., IRIS))
                             .child(if failed { "Retry" } else { "Refresh" })
+                    })
+                    .when(!loading && matches!(self.miner, Miner::Stopping), |el| {
+                        el.child(label("Refresh", 13., MUTED))
                     })
                     .when(loading, |el| {
                         el.child(Spinner::new().small().color(rgb(IRIS).into()))
@@ -540,6 +618,7 @@ impl Render for Glosser {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(self.toolbar(cx))
+            .child(self.mining_bar(cx))
             .when(
                 self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
                 |el| {

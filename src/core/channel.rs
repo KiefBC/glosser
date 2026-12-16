@@ -322,26 +322,14 @@ impl Channel {
         let login = broadcaster.get("login").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let display_name = broadcaster.get("displayName").and_then(|v| v.as_str()).map(|s| s.to_string());
 
-        let channel = Arc::new(RwLock::new(Self::new(twitch, id, login, display_name, false)));
+        let mut channel = Self::new(twitch, id, login, display_name, false);
         let stream = Stream::from_directory(
-            Arc::clone(&channel),
+            Arc::new(RwLock::new(channel.clone_shallow())),
             data,
             drops_enabled,
         )?;
-        
-        let mut channel = channel.write();
-        channel.stream = Some(Arc::new(RwLock::new(stream)));
-        
-        Ok(Channel {
-            twitch: Arc::clone(&channel.twitch),
-            id: channel.id,
-            login: channel.login.clone(),
-            display_name: channel.display_name.clone(),
-            spade_url: channel.spade_url.clone(),
-            stream: channel.stream.clone(),
-            pending_stream_up: channel.pending_stream_up.take(),
-            acl_based: channel.acl_based,
-        })
+        channel.set_stream(stream);
+        Ok(channel)
     }
 
     pub fn name(&self) -> &str {

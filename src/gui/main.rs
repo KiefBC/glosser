@@ -1,4 +1,5 @@
 mod inventory;
+mod mining;
 mod model;
 mod view;
 
@@ -12,9 +13,13 @@ use gpui_component::{
 };
 use gpui_component_assets::Assets;
 use inventory::Inventory;
+use mining::{Event, Miner, Session};
+use twitch_miner::settings::Settings;
 
 struct Glosser {
     inventory: Inventory,
+    miner: Miner,
+    settings: Settings,
     search: Entity<InputState>,
     focus: FocusHandle,
     list_scroll: ScrollHandle,
@@ -41,6 +46,8 @@ impl Glosser {
         focus.focus(window);
         let mut this = Self {
             inventory: Inventory::default(),
+            miner: Miner::default(),
+            settings: Settings::load(),
             search,
             focus,
             list_scroll: ScrollHandle::new(),
@@ -50,8 +57,59 @@ impl Glosser {
         this
     }
 
+    fn toggle_mining(&mut self, cx: &mut Context<Self>) {
+        if !self.miner.can_start(&self.inventory) {
+            self.miner.stop();
+            cx.notify();
+            return;
+        }
+        let (session, mut events) =
+            match mining::session_settings(self.settings.clone(), &self.inventory)
+                .and_then(Session::start)
+            {
+                Ok(worker) => worker,
+                Err(error) => {
+                    self.miner = Miner::Failed(error);
+                    cx.notify();
+                    return;
+                }
+            };
+        self.miner = Miner::Active {
+            session,
+            status: "Starting mining…".into(),
+            connected: false,
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| loop {
+            let event = events
+                .recv()
+                .await
+                .unwrap_or(Event::Finished(Err("Mining worker stopped unexpectedly.")));
+            let finished = matches!(event, Event::Finished(_));
+            let updated = this.update(cx, |this, cx| {
+                let previous = this.inventory.selected.clone();
+                this.miner.apply(&mut this.inventory, event);
+                if previous != this.inventory.selected {
+                    this.reveal_selection();
+                }
+                cx.notify();
+            });
+            if finished || updated.is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.inventory.loading {
+        if self.inventory.loading || matches!(self.miner, Miner::Stopping) {
+            return;
+        }
+        if let Miner::Active { session, .. } = &self.miner {
+            if session.refresh() {
+                self.inventory.loading = true;
+                cx.notify();
+            }
             return;
         }
         self.inventory.loading = true;

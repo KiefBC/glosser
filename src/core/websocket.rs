@@ -394,6 +394,15 @@ impl WebsocketPool {
         self.twitch = Arc::downgrade(&twitch);
     }
 
+    pub fn drops_connection(&self) -> Option<watch::Receiver<bool>> {
+        let socket = self.websockets.iter().find(|ws| {
+            ws.topics.values().any(|topic| {
+                matches!(topic, WebsocketTopic::User { topic_type, .. } if topic_type == "Drops")
+            })
+        })?;
+        Some(socket.worker.as_ref()?.connected.clone())
+    }
+
     pub fn is_running(&self) -> bool {
         self.running
     }

@@ -54,7 +54,7 @@ pub fn load_inventory() -> Result<Dashboard, &'static str> {
     result
 }
 
-async fn authenticate(client: &mut TwitchClient) -> Result<(), &'static str> {
+pub(crate) async fn authenticate(client: &mut TwitchClient) -> Result<(), &'static str> {
     let mut auth = AuthState::new();
     let token = auth
         .get_auth_token_from_cookie(&client.cookies_path)
@@ -95,11 +95,11 @@ async fn refresh(
     result
         .map_err(|_| "Loading Twitch inventory timed out. Try again.")?
         .map_err(|_| "Could not load your Twitch inventory. Try again.")?;
-    Ok(Dashboard::from_inventory(inventory, Utc::now()))
+    Ok(Dashboard::from_inventory(&inventory, Utc::now()))
 }
 
 impl Dashboard {
-    fn from_inventory(mut inventory: Vec<DropsCampaign>, now: DateTime<Utc>) -> Self {
+    pub(crate) fn from_inventory(inventory: &[DropsCampaign], now: DateTime<Utc>) -> Self {
         let schedule = |campaign: &DropsCampaign| {
             if !campaign.valid || now >= campaign.ends_at {
                 (2, campaign.ends_at, "Expired")
@@ -109,24 +109,25 @@ impl Dashboard {
                 (0, campaign.ends_at, "Active")
             }
         };
+        let mut inventory: Vec<_> = inventory.iter().collect();
         inventory
             .sort_unstable_by(|a, b| schedule(a).cmp(&schedule(b)).then_with(|| a.id.cmp(&b.id)));
         let campaigns = inventory
             .into_iter()
             .map(|campaign| {
-                let (_, _, status) = schedule(&campaign);
+                let (_, _, status) = schedule(campaign);
                 let mut drops: Vec<_> = campaign
                     .timed_drops
-                    .into_values()
+                    .values()
                     .map(|drop| Reward::from_drop(drop, campaign.ends_at))
                     .collect();
                 drops.sort_unstable_by(|a, b| {
                     a.required.cmp(&b.required).then_with(|| a.id.cmp(&b.id))
                 });
                 Campaign {
-                    id: campaign.id,
-                    name: campaign.name,
-                    game: campaign.game.name,
+                    id: campaign.id.clone(),
+                    name: campaign.name.clone(),
+                    game: campaign.game.name.clone(),
                     status: status.to_owned(),
                     linked: campaign.linked,
                     ends_at: campaign.ends_at.format("%b %-d, %H:%M UTC").to_string(),
@@ -142,16 +143,16 @@ impl Dashboard {
 }
 
 impl Reward {
-    fn from_drop(drop: TimedDrop, ends_at: DateTime<Utc>) -> Self {
+    fn from_drop(drop: &TimedDrop, ends_at: DateTime<Utc>) -> Self {
         let minutes = drop.current_minutes();
         let claimable = drop.base.can_claim(ends_at);
         let name = if drop.base.name.trim().is_empty() {
             drop.base.rewards_text(", ")
         } else {
-            drop.base.name
+            drop.base.name.clone()
         };
         Self {
-            id: drop.base.id,
+            id: drop.base.id.clone(),
             name,
             minutes,
             required: drop.required_minutes,

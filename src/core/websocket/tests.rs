@@ -145,6 +145,8 @@ async fn running_pool_starts_late_sockets_and_sends_authenticated_deltas() {
     pool.add_topics(HashSet::from([drops()])).unwrap();
     let mut peer = accept(&listener).await;
     assert!(pool.websockets[0].is_connected());
+    let mut drops_connection = pool.drops_connection().unwrap();
+    assert!(*drops_connection.borrow_and_update());
     assert_eq!(
         subscription(&mut peer, "LISTEN").await,
         HashSet::from(["user-drop-events.42".into()])
@@ -168,6 +170,8 @@ async fn running_pool_starts_late_sockets_and_sends_authenticated_deltas() {
     pool.stop(false).await.unwrap();
     assert!(!pool.is_running());
     assert!(!pool.websockets[0].is_connected());
+    assert!(!*drops_connection.borrow_and_update());
+    assert!(pool.drops_connection().is_none());
 }
 
 #[tokio::test]
@@ -204,6 +208,7 @@ async fn reconnect_resubscribes_while_drop_handler_waits_for_client() {
     crate::core::twitch::drop_tests::watching(&twitch).await;
     let client = twitch.lock().await;
     let progress = client.drop_progress.clone();
+    let mut updates = client.subscribe_updates();
     let mut pool = pool.lock().await;
     pool.start().await.unwrap();
     pool.add_topics(HashSet::from([drops()])).unwrap();
@@ -227,16 +232,13 @@ async fn reconnect_resubscribes_while_drop_handler_waits_for_client() {
     assert_eq!(frame["data"]["topics"], json!(["user-drop-events.42"]));
     assert_eq!(frame["data"]["auth_token"], "refreshed");
     drop(client);
-    timeout(LIMIT, async {
-        while !progress.read().contains_key("expected") {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(LIMIT, updates.changed()).await.unwrap().unwrap();
     assert_eq!(progress.read()["expected"].current_minutes, 4);
     assert_eq!(progress.read().len(), 1);
-    assert_eq!(twitch.lock().await.drops["expected"].real_current_minutes, 4);
+    assert_eq!(
+        twitch.lock().await.drops["expected"].real_current_minutes,
+        4
+    );
     pool.stop(true).await.unwrap();
 }
 
@@ -456,6 +458,7 @@ async fn claim_event_from_subscribed_socket_claims_the_earned_instance_once() {
         .mount(&server)
         .await;
     twitch.lock().await.gql_endpoint = server.uri();
+    let mut updates = twitch.lock().await.subscribe_updates();
     let mut pool = pool.lock().await;
     pool.add_topics(HashSet::from([drops()])).unwrap();
     pool.start().await.unwrap();
@@ -482,8 +485,11 @@ async fn claim_event_from_subscribed_socket_claims_the_earned_instance_once() {
         .await;
     }
     timeout(LIMIT, async {
-        while !twitch.lock().await.drops["expected"].base.is_claimed {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        loop {
+            updates.changed().await.unwrap();
+            if twitch.lock().await.drops["expected"].base.is_claimed {
+                break;
+            }
         }
     })
     .await
@@ -494,4 +500,58 @@ async fn claim_event_from_subscribed_socket_claims_the_earned_instance_once() {
     let payload = requests[0].body_json::<Value>().unwrap();
     assert_eq!(payload[0]["operationName"], "DropsPage_ClaimDropRewards");
     assert_eq!(payload[0]["variables"]["input"]["dropInstanceID"], "earned");
+}
+
+#[tokio::test]
+async fn reload_after_failure_and_close_during_fetch_stop_the_session() {
+    use crate::constants::State;
+    use crate::core::twitch::InventoryStatus;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+    let (listener, twitch, pool) = fixture().await;
+    let server = MockServer::start().await;
+    let requested = Arc::new(Notify::new());
+    let pending = requested.clone();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            pending.notify_one();
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(15))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut updates = {
+        let mut client = twitch.lock().await;
+        client.auth_state.write().device_id = Some("test".into());
+        client.gql_endpoint = server.uri();
+        client.subscribe_updates()
+    };
+    let controls = async {
+        let mut peer = accept(&listener).await;
+        assert!(subscription(&mut peer, "LISTEN")
+            .await
+            .contains("user-drop-events.42"));
+        updates
+            .wait_for(|status| *status == InventoryStatus::Failed)
+            .await
+            .unwrap();
+        twitch.lock().await.change_state(State::InventoryFetch);
+        requested.notified().await;
+        twitch.lock().await.close();
+        assert!(matches!(peer.next().await, Some(Ok(Message::Close(_)))));
+    };
+    let (result, ()) = timeout(LIMIT, async {
+        tokio::join!(TwitchClient::run(&twitch), controls)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    assert!(!pool.lock().await.is_running());
+    assert!(pool.lock().await.websockets.is_empty());
+    assert_eq!(twitch.lock().await.state(), State::Exit);
 }

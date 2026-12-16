@@ -66,6 +66,7 @@ impl Default for ParsedArgs {
 }
 
 /// Main settings structure combining args and settings file
+#[derive(Clone)]
 pub struct Settings {
     settings: SettingsFile,
     args: ParsedArgs,
