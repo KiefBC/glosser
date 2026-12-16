@@ -1,0 +1,151 @@
+mod inventory;
+mod model;
+mod view;
+
+use gpui::{
+    prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
+    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use gpui_component::{
+    input::{InputEvent, InputState},
+    Root, Theme, ThemeMode,
+};
+use gpui_component_assets::Assets;
+use inventory::Inventory;
+
+struct Glosser {
+    inventory: Inventory,
+    search: Entity<InputState>,
+    focus: FocusHandle,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+}
+
+impl Glosser {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search games, campaigns or drops")
+                .clean_on_escape()
+        });
+        cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.inventory.search(&input.read(cx).value());
+                this.reveal_selection();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let focus = cx.focus_handle();
+        focus.focus(window);
+        let mut this = Self {
+            inventory: Inventory::default(),
+            search,
+            focus,
+            list_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
+        };
+        this.refresh(cx);
+        this
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.inventory.loading {
+            return;
+        }
+        self.inventory.loading = true;
+        cx.notify();
+        let task = cx.background_spawn(async { model::load_inventory() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let previous = this.inventory.selected.clone();
+                this.inventory.finish(result);
+                if previous != this.inventory.selected {
+                    this.reveal_selection();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn reveal_selection(&self) {
+        self.detail_scroll.set_offset(Default::default());
+        let index = self
+            .inventory
+            .visible()
+            .position(|c| self.inventory.is_selected(c));
+        self.list_scroll.scroll_to_item(index.unwrap_or_default());
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        match key.key.as_str() {
+            "f" if key.modifiers.secondary() => {
+                self.search.update(cx, |input, cx| input.focus(window, cx));
+            }
+            "r" if key.modifiers.secondary() => self.refresh(cx),
+            "w" if key.modifiers.secondary() => window.remove_window(),
+            "q" if key.modifiers.secondary() => cx.quit(),
+            "up" | "down" if !key.modifiers.shift => {
+                let Some(index) = self
+                    .inventory
+                    .visible()
+                    .position(|c| self.inventory.is_selected(c))
+                else {
+                    return;
+                };
+                let next = if key.key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    index + 1
+                };
+                let id = self.inventory.visible().nth(next).map(|c| c.id.clone());
+                if let Some(id) = id {
+                    self.inventory.selected = Some(id);
+                    self.reveal_selection();
+                    cx.notify();
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+fn main() {
+    Application::new().with_assets(Assets).run(|cx: &mut App| {
+        gpui_component::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Twitch Glosser".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(810.), px(510.))),
+            ..Default::default()
+        };
+        if cx
+            .open_window(options, |window, cx| {
+                let view = cx.new(|cx| Glosser::new(window, cx));
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .is_err()
+        {
+            eprintln!("Twitch Glosser could not open a window.");
+            cx.quit();
+            return;
+        }
+        cx.activate(true);
+    });
+}
