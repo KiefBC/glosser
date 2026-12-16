@@ -39,6 +39,7 @@ impl Inventory {
             Err(message) => self.error = Some(message),
             Ok(mut snapshot) => {
                 self.error = None;
+                snapshot.campaigns.retain(|campaign| campaign.linked);
                 snapshot
                     .campaigns
                     .sort_by_key(|campaign| match campaign.status.as_str() {
@@ -109,6 +110,7 @@ mod tests {
             id: "r1".into(),
             name: "Golden Cape".into(),
             minutes: 15,
+            estimated: false,
             required: 60,
             claimed: false,
             claimable: false,
@@ -132,6 +134,22 @@ mod tests {
             campaigns: vec![campaign("A", "Upcoming"), campaign("B", "Active")],
             updated_at: "12:15".into(),
         }
+    }
+
+    #[test]
+    fn unlinked_campaigns_cannot_be_selected_or_restored_by_search() {
+        let mut state = Inventory::default();
+        state.finish(Ok(snapshot()));
+        let mut refreshed = snapshot();
+        refreshed.campaigns[1].linked = false;
+        state.finish(Ok(refreshed));
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        assert_eq!(state.visible().count(), 1);
+        state.change_filter(Filter::Active);
+        assert!(state.selected.is_none());
+        state.change_filter(Filter::All);
+        state.search("B Invitational");
+        assert_eq!(state.visible().count(), 0);
     }
 
     #[test]

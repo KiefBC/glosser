@@ -621,6 +621,7 @@ pub struct TwitchClient {
     pub wanted_games: Vec<crate::utils::Game>,
     pub inventory: Vec<crate::core::inventory::DropsCampaign>,
     pub full_cleanup: bool,
+    linked_only: bool,
     pub drops: HashMap<String, crate::core::inventory::TimedDrop>,
     pub campaigns: HashMap<String, crate::core::inventory::DropsCampaign>,
     pub mnt_triggers: VecDeque<SystemTime>,
@@ -680,6 +681,7 @@ impl TwitchClient {
             gql_endpoint: "https://gql.twitch.tv/gql".to_string(),
             wanted_games: Vec::new(),
             full_cleanup: false,
+            linked_only: false,
             inventory: Vec::new(),
             drops: HashMap::new(),
             campaigns: HashMap::new(),
@@ -699,6 +701,11 @@ impl TwitchClient {
             settings: Arc::new(RwLock::new(settings)),
             watch_timer: Arc::new(RwLock::new(WatchTimer::new())),
         }
+    }
+
+    pub fn linked_only(mut self) -> Self {
+        self.linked_only = true;
+        self
     }
 
     /// Set the self_arc reference (must be called after creating Arc<Mutex<TwitchClient>>)
@@ -1077,6 +1084,9 @@ impl GqlTransport {
 impl TwitchClient {
     async fn commit_inventory(&mut self, inventory: Vec<DropsCampaign>) -> Result<()> {
         self.inventory = inventory;
+        if self.linked_only {
+            self.inventory.retain(|campaign| campaign.linked);
+        }
         self.progress_revision += 1;
         for campaign in &mut self.inventory {
             campaign.settings = Some(self.settings.clone());

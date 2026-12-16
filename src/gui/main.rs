@@ -1,6 +1,7 @@
 mod inventory;
 mod mining;
 mod model;
+mod priorities;
 mod view;
 
 use gpui::{
@@ -20,6 +21,8 @@ struct Glosser {
     inventory: Inventory,
     miner: Miner,
     settings: Settings,
+    editor: Option<priorities::Editor>,
+    priority_scroll: ScrollHandle,
     search: Entity<InputState>,
     focus: FocusHandle,
     list_scroll: ScrollHandle,
@@ -48,6 +51,8 @@ impl Glosser {
             inventory: Inventory::default(),
             miner: Miner::default(),
             settings: Settings::load(),
+            editor: None,
+            priority_scroll: ScrollHandle::new(),
             search,
             focus,
             list_scroll: ScrollHandle::new(),
@@ -78,6 +83,7 @@ impl Glosser {
             session,
             status: "Starting mining…".into(),
             connected: false,
+            current: None,
         };
         cx.notify();
         cx.spawn(async move |this, cx| loop {
@@ -141,13 +147,17 @@ impl Glosser {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         match key.key.as_str() {
-            "f" if key.modifiers.secondary() => {
+            "escape" if self.editor.is_some() => {
+                self.editor = None;
+                cx.notify();
+            }
+            "f" if self.editor.is_none() && key.modifiers.secondary() => {
                 self.search.update(cx, |input, cx| input.focus(window, cx));
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
             "w" if key.modifiers.secondary() => window.remove_window(),
             "q" if key.modifiers.secondary() => cx.quit(),
-            "up" | "down" if !key.modifiers.shift => {
+            "up" | "down" if self.editor.is_none() && !key.modifiers.shift => {
                 let Some(index) = self
                     .inventory
                     .visible()

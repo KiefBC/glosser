@@ -33,6 +33,7 @@ pub struct Reward {
     pub id: String,
     pub name: String,
     pub minutes: i32,
+    pub estimated: bool,
     pub required: i32,
     pub claimed: bool,
     pub claimable: bool,
@@ -143,7 +144,16 @@ impl Dashboard {
 }
 
 impl Reward {
-    fn from_drop(drop: &TimedDrop, ends_at: DateTime<Utc>) -> Self {
+    pub fn watch_time(&self) -> String {
+        let prefix = if self.estimated { "~" } else { "" };
+        format!(
+            "{prefix}{} / {} min",
+            self.minutes.clamp(0, self.required.max(0)),
+            self.required
+        )
+    }
+
+    pub(crate) fn from_drop(drop: &TimedDrop, ends_at: DateTime<Utc>) -> Self {
         let minutes = drop.current_minutes();
         let claimable = drop.base.can_claim(ends_at);
         let name = if drop.base.name.trim().is_empty() {
@@ -155,6 +165,7 @@ impl Reward {
             id: drop.base.id.clone(),
             name,
             minutes,
+            estimated: drop.extra_current_minutes > 0,
             required: drop.required_minutes,
             claimed: drop.base.is_claimed,
             claimable,

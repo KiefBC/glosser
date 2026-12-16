@@ -6,17 +6,18 @@ use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
 const LIMIT: Duration = Duration::from_secs(2);
 
-fn worker() -> (Miner, mpsc::Receiver<()>, oneshot::Receiver<()>) {
+fn worker() -> (Miner, mpsc::Receiver<Command>, oneshot::Receiver<()>) {
     let (reload, commands) = mpsc::channel(1);
     let (stop, cancel) = oneshot::channel();
     (
         Miner::Active {
             session: Session {
-                reload,
+                commands: reload,
                 _stop: stop,
             },
             status: "Starting".into(),
             connected: false,
+            current: None,
         },
         commands,
         cancel,
@@ -86,11 +87,19 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
         assert!(inventory.is_selected(selected));
         assert_eq!(selected.drops[0].minutes, minutes);
         assert!(!selected.drops[0].claimed);
-        let Miner::Active { status, .. } = &miner else {
+        let Miner::Active {
+            current: Some(current),
+            ..
+        } = &miner
+        else {
             panic!()
         };
-        assert!(status.contains("streamer"));
-        assert!(status.contains(&format!("{minutes} / 30 min")));
+        assert_eq!(current.channel, "streamer");
+        assert_eq!(current.game, "Example");
+        assert_eq!(current.campaign_id, "live");
+        assert_eq!(current.reward.name, "Cape");
+        assert_eq!(current.reward.minutes, minutes);
+        assert_eq!(current.reward.required, 30);
     }
     miner.stop();
     timeout(LIMIT, observer).await.unwrap().unwrap();
@@ -217,7 +226,7 @@ async fn state_changes_do_not_redate_inventory_or_replace_the_filtered_list() {
 }
 
 #[tokio::test]
-async fn empty_priority_only_session_targets_selected_game_and_respects_exclusions() {
+async fn priority_only_requires_a_linked_ranked_game_independent_of_search() {
     use twitch_miner::constants::PriorityMode;
     let client = watching().await;
     let mut inventory = Inventory::default();
@@ -232,24 +241,136 @@ async fn empty_priority_only_session_targets_selected_game_and_respects_exclusio
         settings.set_exclude(Default::default());
         settings
     };
-    let mine = session_settings(fresh(), &inventory).unwrap();
-    assert_eq!(mine.priority(), &["Example"]);
+    assert!(session_settings(fresh(), &inventory).is_err());
     let mut excluded = fresh();
+    excluded.set_priority(vec!["Example".into()]);
     excluded.set_exclude(["Example".to_string()].into());
     assert!(session_settings(excluded, &inventory).is_err());
     let mut configured = fresh();
     configured.set_priority(vec!["Saved game".into()]);
-    assert_eq!(
-        session_settings(configured, &inventory).unwrap().priority(),
-        &["Saved game"]
-    );
+    assert!(session_settings(configured.clone(), &inventory).is_err());
+    inventory.search("nonexistent");
+    configured.add_to_priority("Example".into());
+    assert!(session_settings(configured, &inventory).is_ok());
     let mut automatic = fresh();
     automatic.set_priority_mode(PriorityMode::EndingSoonest);
-    assert!(session_settings(automatic, &inventory)
+    assert!(session_settings(automatic.clone(), &inventory)
         .unwrap()
         .priority()
         .is_empty());
-    inventory.search("nonexistent");
-    assert!(session_settings(fresh(), &inventory).is_err());
+    inventory.snapshot.as_mut().unwrap().campaigns.clear();
+    assert!(session_settings(automatic, &inventory).is_err());
     release(&client).await;
+}
+
+#[tokio::test]
+async fn applying_priorities_reselects_the_stream_and_clears_the_previous_title() {
+    use twitch_miner::constants::PriorityMode;
+    let twitch = watching().await;
+    let changes = twitch.lock().await.subscribe_updates();
+    let (mut miner, commands, _cancel) = worker();
+    let (send, mut events) = mpsc::channel(4);
+    let observer = tokio::spawn({
+        let twitch = twitch.clone();
+        async move { observe(&twitch, commands, changes, &send).await }
+    });
+    let mut inventory = Inventory::default();
+    inventory.change_filter(Filter::Expired);
+    twitch.lock().await.change_state(State::Restart);
+    miner.apply(
+        &mut inventory,
+        timeout(LIMIT, events.recv()).await.unwrap().unwrap(),
+    );
+    assert!(inventory.selected.is_none());
+    let Miner::Active {
+        session,
+        current: Some(now),
+        ..
+    } = &miner
+    else {
+        panic!()
+    };
+    assert_eq!(now.game, "Example");
+    let mut draft = Settings::load();
+    draft.set_priority_mode(PriorityMode::PriorityOnly);
+    draft.set_priority(vec!["Another game".into()]);
+    session
+        .commands
+        .try_send(Command::Apply(Box::new(draft)))
+        .unwrap();
+    miner.apply(
+        &mut inventory,
+        timeout(LIMIT, events.recv()).await.unwrap().unwrap(),
+    );
+    assert!(matches!(miner, Miner::Active { current: None, .. }));
+    {
+        let c = twitch.lock().await;
+        assert_eq!(c.state(), State::GamesUpdate);
+        assert_eq!(
+            c.settings.read().priority_mode(),
+            PriorityMode::PriorityOnly
+        );
+        assert_eq!(c.settings.read().priority(), ["Another game"]);
+    }
+    miner.stop();
+    timeout(LIMIT, observer).await.unwrap().unwrap();
+    release(&twitch).await;
+}
+
+#[tokio::test]
+async fn now_mining_prefers_progress_on_the_watched_channel_over_another_shorter_reward() {
+    let twitch = watching().await;
+    {
+        let mut c = twitch.lock().await;
+        let mut short = c.inventory[0].timed_drops["reward"].clone();
+        short.base.id = "short".into();
+        short.required_minutes = 10;
+        c.inventory[0].timed_drops.insert("short".into(), short);
+        assert_eq!(super::watching(&c).unwrap().reward.id, "short");
+    }
+    TwitchClient::process_drops(
+        &twitch,
+        42,
+        &json!({
+            "type":"drop-progress","data":{"drop_id":"reward","current_progress_min":5}
+        }),
+    )
+    .await
+    .unwrap();
+    {
+        let c = twitch.lock().await;
+        let now = super::watching(&c).unwrap();
+        assert_eq!(now.reward.id, "reward");
+        assert_eq!(now.reward.minutes, 5);
+        c.stop_watching();
+        assert!(super::watching(&c).is_none());
+    }
+    release(&twitch).await;
+}
+
+#[tokio::test]
+async fn inventory_marks_estimated_minutes_until_twitch_confirms_them() {
+    let twitch = watching().await;
+    {
+        let mut c = twitch.lock().await;
+        c.inventory[0]
+            .timed_drops
+            .get_mut("reward")
+            .unwrap()
+            .add_minutes(1);
+        let data = Dashboard::from_inventory(&c.inventory, Utc::now());
+        assert_eq!(data.campaigns[0].drops[0].watch_time(), "~2 / 30 min");
+    }
+    TwitchClient::process_drops(
+        &twitch,
+        42,
+        &json!({
+            "type":"drop-progress","data":{"drop_id":"reward","current_progress_min":2}
+        }),
+    )
+    .await
+    .unwrap();
+    let data = Dashboard::from_inventory(&twitch.lock().await.inventory, Utc::now());
+    assert_eq!(data.campaigns[0].drops[0].watch_time(), "2 / 30 min");
+    release(&twitch).await;
 }

@@ -420,3 +420,103 @@ async fn switching_preserves_allowlist_and_viewer_order_for_the_same_game() {
         Some(preferred)
     );
 }
+
+#[tokio::test]
+async fn linked_only_sessions_remove_unlinked_badges_before_indexing_and_claims() {
+    for mode in [PriorityMode::PriorityOnly, PriorityMode::EndingSoonest] {
+        let mut settings = Settings::load();
+        settings.set_priority_mode(mode);
+        settings.set_priority(vec!["game".into()]);
+        settings.set_enable_badges_emotes(true);
+        let twitch = Arc::new(Mutex::new(
+            TwitchClient::new("unused".into(), settings).linked_only(),
+        ));
+        let mut data = drop_tests::campaign_data();
+        data["self"]["isAccountConnected"] = json!(false);
+        data["timeBasedDrops"][0]["benefitEdges"][0]["benefit"]["distributionType"] =
+            json!("BADGE");
+        data["timeBasedDrops"][0]["self"]["dropInstanceID"] = json!("instance");
+        let unlinked = DropsCampaign::new(twitch.clone(), &data, HashMap::new()).unwrap();
+        assert!(unlinked.eligible());
+        let mut c = twitch.lock().await;
+        c.set_self_arc(twitch.clone()).await;
+        c.commit_inventory(vec![unlinked]).await.unwrap();
+        assert!(c.inventory.is_empty());
+        assert!(c.drops.is_empty());
+        assert!(c.campaigns.is_empty());
+        let linked =
+            DropsCampaign::new(twitch.clone(), &drop_tests::campaign_data(), HashMap::new())
+                .unwrap();
+        c.commit_inventory(vec![linked]).await.unwrap();
+        assert!(c.drops.contains_key("expected"));
+        TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
+        c.self_arc.write().await.take();
+    }
+}
+
+#[tokio::test]
+async fn changing_priority_modes_rebuilds_the_order_of_linked_games() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"game":{"streams":{"edges":[]}}}}
+        ])))
+        .expect(6)
+        .mount(&server)
+        .await;
+    let mut settings = Settings::load();
+    settings.set_priority(vec!["unlinked".into(), "top".into(), "next".into()]);
+    settings.set_exclude(Default::default());
+    let twitch = Arc::new(Mutex::new(
+        TwitchClient::new("unused".into(), settings).linked_only(),
+    ));
+    let mut inventory = Vec::new();
+    for (i, name) in ["next", "later", "soon", "top", "unlinked"]
+        .iter()
+        .enumerate()
+    {
+        let mut data = drop_tests::campaign_data();
+        data["game"] = json!({"id":i+1,"displayName":name});
+        data["id"] = json!(name);
+        data["endAt"] = json!(
+            chrono::Utc::now() + chrono::Duration::hours(if *name == "soon" { 1 } else { 2 })
+        );
+        data["self"]["isAccountConnected"] = json!(*name != "unlinked");
+        for d in data["timeBasedDrops"].as_array_mut().unwrap() {
+            d["id"] = json!(format!("{name}-{}", d["id"].as_str().unwrap()));
+        }
+        inventory.push(DropsCampaign::new(twitch.clone(), &data, HashMap::new()).unwrap());
+    }
+    {
+        let mut c = twitch.lock().await;
+        c.set_self_arc(twitch.clone()).await;
+        c.gql_endpoint = server.uri();
+        c.gql_limiter.spawn_reset_task();
+        c.commit_inventory(inventory).await.unwrap();
+    }
+    for (mode, expected) in [
+        (
+            PriorityMode::EndingSoonest,
+            vec!["top", "next", "soon", "later"],
+        ),
+        (PriorityMode::PriorityOnly, vec!["top", "next"]),
+    ] {
+        {
+            let c = twitch.lock().await;
+            c.settings.write().set_priority_mode(mode);
+            c.change_state(State::GamesUpdate);
+        }
+        TwitchClient::advance_to_wait(&twitch).await.unwrap();
+        let c = twitch.lock().await;
+        assert_eq!(
+            c.wanted_games
+                .iter()
+                .map(|g| g.name.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    let mut c = twitch.lock().await;
+    TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
+    c.self_arc.write().await.take();
+}

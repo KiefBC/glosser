@@ -1,4 +1,7 @@
-use crate::model::{self, Dashboard};
+use crate::{
+    model::{self, Dashboard, Reward},
+    priorities,
+};
 use chrono::Utc;
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -15,12 +18,25 @@ use twitch_miner::{
 type Client = Arc<Mutex<TwitchClient>>;
 type Outcome = Result<(), &'static str>;
 
+enum Command {
+    Refresh,
+    Apply(Box<Settings>),
+}
+
 pub struct Session {
-    reload: mpsc::Sender<()>,
+    commands: mpsc::Sender<Command>,
     _stop: oneshot::Sender<()>,
 }
 
+pub struct NowMining {
+    pub game: String,
+    pub channel: String,
+    pub campaign_id: String,
+    pub reward: Reward,
+}
+
 pub struct Update {
+    pub current: Option<Box<NowMining>>,
     pub status: String,
     pub inventory: Option<Dashboard>,
     pub failed: bool,
@@ -33,41 +49,17 @@ pub enum Event {
     Finished(Outcome),
 }
 
-pub fn target<'a>(
-    settings: &Settings,
-    inventory: &'a crate::inventory::Inventory,
-) -> Result<Option<&'a str>, &'static str> {
-    if settings.priority_mode() != twitch_miner::constants::PriorityMode::PriorityOnly
-        || !settings.priority().is_empty()
-    {
-        return Ok(None);
-    }
-    let campaign = inventory
-        .visible()
-        .find(|c| inventory.is_selected(c))
-        .ok_or("Select a campaign to choose a game")?;
-    if settings.exclude().contains(&campaign.game) {
-        return Err("This game is excluded in settings");
-    }
-    if campaign.status == "Expired" || campaign.game.trim().is_empty() {
-        return Err("Select an active or upcoming campaign");
-    }
-    Ok(Some(&campaign.game))
-}
-
 pub fn session_settings(
-    mut settings: Settings,
+    settings: Settings,
     inventory: &crate::inventory::Inventory,
 ) -> Result<Settings, &'static str> {
-    if let Some(game) = target(&settings, inventory)? {
-        settings.set_priority(vec![game.to_owned()]);
-    }
+    priorities::validate(&settings, inventory)?;
     Ok(settings)
 }
 
 impl Session {
     pub fn start(settings: Settings) -> Result<(Self, mpsc::Receiver<Event>), &'static str> {
-        let (reload, commands) = mpsc::channel(1);
+        let (sender, commands) = mpsc::channel(4);
         let (stop, cancel) = oneshot::channel();
         let (events, receive) = mpsc::channel(4);
         std::thread::Builder::new()
@@ -86,7 +78,7 @@ impl Session {
             .map_err(|_| "Could not start the mining worker.")?;
         Ok((
             Self {
-                reload,
+                commands: sender,
                 _stop: stop,
             },
             receive,
@@ -94,17 +86,17 @@ impl Session {
     }
 
     pub fn refresh(&self) -> bool {
-        self.reload.try_send(()).is_ok()
+        self.commands.try_send(Command::Refresh).is_ok()
     }
 }
 
 async fn run(
     settings: Settings,
-    commands: mpsc::Receiver<()>,
+    commands: mpsc::Receiver<Command>,
     mut cancel: oneshot::Receiver<()>,
     events: &mpsc::Sender<Event>,
 ) -> Outcome {
-    let mut client = TwitchClient::new("./cookies".into(), settings);
+    let mut client = TwitchClient::new("./cookies".into(), settings).linked_only();
     tokio::select! {
         biased;
         _ = &mut cancel => return Ok(()),
@@ -123,7 +115,7 @@ async fn run(
 
 async fn drive(
     twitch: &Client,
-    commands: mpsc::Receiver<()>,
+    commands: mpsc::Receiver<Command>,
     cancel: oneshot::Receiver<()>,
     changes: watch::Receiver<InventoryStatus>,
     events: &mpsc::Sender<Event>,
@@ -168,7 +160,7 @@ async fn release(twitch: &Client) {
 
 async fn observe(
     twitch: &Client,
-    mut commands: mpsc::Receiver<()>,
+    mut commands: mpsc::Receiver<Command>,
     mut changes: watch::Receiver<InventoryStatus>,
     events: &mpsc::Sender<Event>,
 ) {
@@ -177,10 +169,17 @@ async fn observe(
     loop {
         tokio::select! {
             command = commands.recv() => {
-                if command.is_none() {
-                    return;
+                let Some(command) = command else { return };
+                let client = twitch.lock().await;
+                match command {
+                    Command::Refresh => client.change_state(State::InventoryFetch),
+                    Command::Apply(settings) => {
+                        *client.settings.write() = *settings;
+                        if !matches!(client.state(), State::InventoryFetch | State::GamesUpdate | State::Exit) {
+                            client.change_state(State::GamesUpdate);
+                        }
+                    }
                 }
-                twitch.lock().await.change_state(State::InventoryFetch);
             }
             changed = changes.changed() => {
                 if changed.is_err() {
@@ -230,13 +229,18 @@ impl Update {
         let state = client.state();
         let refreshing = state == State::InventoryFetch;
         let failed = inventory == InventoryStatus::Failed && !refreshing;
+        let current = if state == State::Restart {
+            watching(client).map(Box::new)
+        } else {
+            None
+        };
         let status = match state {
             State::InventoryFetch => "Refreshing inventory…".into(),
             State::GamesUpdate => "Checking rewards…".into(),
             State::ChannelsFetch | State::ChannelsCleanup | State::ChannelSwitch => {
                 "Finding a stream…".into()
             }
-            State::Restart => watching(client).unwrap_or_else(|| "Selecting a stream…".into()),
+            State::Restart => "Selecting a stream…".into(),
             State::Idle if client.wanted_games.is_empty() => {
                 "Waiting for an eligible campaign".into()
             }
@@ -250,6 +254,7 @@ impl Update {
             Dashboard::from_inventory(&client.inventory, Utc::now())
         });
         Self {
+            current,
             status,
             inventory,
             failed,
@@ -258,32 +263,40 @@ impl Update {
     }
 }
 
-fn watching(client: &TwitchClient) -> Option<String> {
+fn watching(client: &TwitchClient) -> Option<NowMining> {
     let id = (*client.watching_channel.read())?;
     let channel = client.channels.get(&id)?.try_lock().ok()?;
-    let mut title = format!("Watching {}", channel.name());
-    if let Some(game) = channel.game() {
-        title.push_str(&format!(" · {}", game.name));
+    if !channel.online() {
+        return None;
     }
-    if let Some(drop) = client
+    let progress = client.drop_progress.read();
+    let (campaign, drop) = client
         .inventory
         .iter()
-        .filter(|c| c.can_earn(Some(&channel)))
-        .min_by_key(|c| c.remaining_minutes())
-        .and_then(|c| c.first_drop())
-    {
-        let estimate = if drop.extra_current_minutes > 0 {
-            "~"
-        } else {
-            ""
-        };
-        title.push_str(&format!(
-            " · {estimate}{} / {} min",
-            drop.current_minutes(),
-            drop.required_minutes
-        ));
-    }
-    Some(title)
+        .filter(|c| c.linked && c.base_can_earn(Some(&channel)))
+        .flat_map(|campaign| {
+            campaign
+                .drops()
+                .filter(|drop| drop.can_earn(&campaign.timed_drops))
+                .map(move |drop| (campaign, drop))
+        })
+        .min_by_key(|(campaign, drop)| {
+            let last = progress
+                .get(&drop.base.id)
+                .filter(|p| p.channel_id == id)
+                .map(|p| p.last_updated);
+            (
+                std::cmp::Reverse(last),
+                campaign.remaining_minutes(),
+                drop.remaining_minutes(),
+            )
+        })?;
+    Some(NowMining {
+        game: campaign.game.name.clone(),
+        channel: channel.name().to_string(),
+        campaign_id: campaign.id.clone(),
+        reward: Reward::from_drop(drop, campaign.ends_at),
+    })
 }
 
 #[derive(Default)]
@@ -292,6 +305,7 @@ pub enum Miner {
     Stopped,
     Active {
         session: Session,
+        current: Option<Box<NowMining>>,
         status: String,
         connected: bool,
     },
@@ -300,6 +314,25 @@ pub enum Miner {
 }
 
 impl Miner {
+    pub fn save_priorities(&self, draft: &mut Settings) -> Outcome {
+        let permit = match self {
+            Self::Active { session, .. } => Some(
+                session
+                    .commands
+                    .try_reserve()
+                    .map_err(|_| "Miner busy. Try saving again.")?,
+            ),
+            _ => None,
+        };
+        draft
+            .save(false)
+            .map_err(|_| "Could not save game priorities.")?;
+        if let Some(permit) = permit {
+            permit.send(Command::Apply(Box::new(draft.clone())));
+        }
+        Ok(())
+    }
+
     pub fn can_start(&self, inventory: &crate::inventory::Inventory) -> bool {
         matches!(self, Self::Stopped | Self::Failed(_))
             && !inventory.loading
@@ -315,9 +348,13 @@ impl Miner {
     pub fn apply(&mut self, inventory: &mut crate::inventory::Inventory, event: Event) {
         match event {
             Event::Changed(update) => {
-                let Self::Active { status, .. } = self else {
+                let Self::Active {
+                    status, current, ..
+                } = self
+                else {
                     return;
                 };
+                *current = update.current;
                 *status = update.status;
                 if let Some(snapshot) = update.inventory {
                     inventory.finish(Ok(snapshot));

@@ -1,3 +1,5 @@
+mod editor;
+
 use crate::{
     inventory::{progress, Filter},
     mining::Miner,
@@ -178,11 +180,7 @@ fn reward_row(index: usize, drop: &Reward) -> impl IntoElement {
     } else if drop.claimed || drop.claimable {
         format!("{} min required", drop.required)
     } else {
-        format!(
-            "{} / {} min",
-            drop.minutes.clamp(0, drop.required),
-            drop.required
-        )
+        drop.watch_time()
     };
     row()
         .id((SharedString::from(drop.id.clone()), index))
@@ -252,11 +250,6 @@ fn details(campaign: &Campaign) -> Div {
     } else {
         "Ends"
     };
-    let (account, tint) = if campaign.linked {
-        ("Account linked", MINT)
-    } else {
-        ("Account not linked", GOLD)
-    };
     column()
         .px_8()
         .py_7()
@@ -295,8 +288,8 @@ fn details(campaign: &Campaign) -> Div {
                 .child(
                     row()
                         .gap_2()
-                        .child(icon(IconName::CircleUser, 15., tint))
-                        .child(label(account, 13., tint)),
+                        .child(icon(IconName::CircleUser, 15., MINT))
+                        .child(label("Account linked", 13., MINT)),
                 ),
         )
         .child(
@@ -342,68 +335,160 @@ fn details(campaign: &Campaign) -> Div {
 impl Glosser {
     fn mining_bar(&self, cx: &Context<Self>) -> Div {
         let active = matches!(self.miner, Miner::Active { .. });
-        let target = crate::mining::target(&self.settings, &self.inventory);
-        let enabled = active || (self.miner.can_start(&self.inventory) && target.is_ok());
-        let scope = match target {
-            Ok(Some(game)) => format!("Target · {game}"),
-            Ok(None) => "Using saved game preferences".into(),
-            Err(reason) => reason.to_owned(),
-        };
+        let ready = crate::priorities::validate(&self.settings, &self.inventory);
+        let enabled = active || (self.miner.can_start(&self.inventory) && ready.is_ok());
         let (message, button, tint) = match &self.miner {
-            Miner::Stopped => (scope.as_str(), "Start mining", MUTED),
+            Miner::Stopped => ("Not mining", "Start mining", MUTED),
             Miner::Active { status, .. } => (status.as_str(), "Stop mining", MINT),
             Miner::Stopping => ("Ending session…", "Stopping…", GOLD),
             Miner::Failed(message) => (*message, "Start mining", GOLD),
         };
+        let mode = crate::priorities::mode_label(self.settings.priority_mode());
+        let mut info = column().min_w_0().flex_1().gap_1().child(
+            row()
+                .gap_2()
+                .child(div().size(px(7.)).rounded_full().bg(rgb(tint)))
+                .child(label("Now mining", 12., tint).font_weight(FontWeight::SEMIBOLD)),
+        );
+        if let Miner::Active {
+            current: Some(current),
+            ..
+        } = &self.miner
+        {
+            let reward = &current.reward;
+            let id = current.campaign_id.clone();
+            info = info
+                .child(
+                    row()
+                        .gap_3()
+                        .child(
+                            label(current.game.clone(), 19., TEXT)
+                                .font_weight(FontWeight::BOLD)
+                                .truncate(),
+                        )
+                        .child(label(format!("on {}", current.channel), 13., MUTED).truncate())
+                        .when(self.editor.is_none(), |el| {
+                            el.child(
+                                label("View campaign", 12., IRIS)
+                                    .id("view-current")
+                                    .flex_none()
+                                    .cursor_pointer()
+                                    .hover(|el| el.underline())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.search.update(cx, |state, cx| {
+                                            state.set_value("", window, cx)
+                                        });
+                                        this.inventory.search("");
+                                        this.inventory.change_filter(Filter::All);
+                                        this.inventory.selected = Some(id.clone());
+                                        this.reveal_selection();
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    row()
+                        .gap_3()
+                        .child(
+                            label(reward.name.clone(), 13., TEXT)
+                                .max_w(relative(0.5))
+                                .truncate(),
+                        )
+                        .child(meter(reward, 5.))
+                        .child(label(reward.watch_time(), 12., MINT).flex_none()),
+                );
+        } else {
+            let hint = match &self.miner {
+                Miner::Stopped if self.inventory.loading => "Checking linked accounts…",
+                Miner::Stopped if self.inventory.snapshot.is_none() => {
+                    "Load your inventory to start"
+                }
+                Miner::Stopped => ready
+                    .err()
+                    .unwrap_or("Start to watch one linked game at a time"),
+                _ => "Linked games only",
+            };
+            info = info
+                .child(
+                    label(message.to_owned(), 17., TEXT)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
+                .child(label(hint, 13., MUTED).truncate());
+        }
         row()
-            .h(px(54.))
+            .h(px(100.))
             .flex_none()
             .px_5()
-            .gap_3()
-            .bg(rgb(RAIL))
+            .gap_4()
+            .bg(rgb(0x211e30))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(tint)))
+            .child(info)
             .child(
-                label(message.to_owned(), 13., if active { TEXT } else { tint })
-                    .flex_1()
-                    .min_w_0()
-                    .truncate(),
-            )
-            .child(
-                label(
-                    if active {
-                        "Auto-claim on"
-                    } else {
-                        "Mining automatically claims rewards"
-                    },
-                    12.,
-                    MUTED,
-                )
-                .flex_none(),
-            )
-            .child(
-                row()
-                    .id("toggle-mining")
+                column()
                     .flex_none()
-                    .h(px(31.))
-                    .rounded_md()
-                    .px_4()
-                    .bg(rgb(if !enabled || active { SURFACE } else { IRIS }))
-                    .text_color(rgb(if !enabled {
-                        MUTED
-                    } else if active {
-                        TEXT
-                    } else {
-                        INK
-                    }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(enabled, |el| {
-                        el.cursor_pointer()
-                            .hover(|el| el.bg(rgb(if active { LINE } else { 0xd1bcff })))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_mining(cx)))
-                    })
-                    .child(button),
+                    .items_end()
+                    .gap_2()
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                row()
+                                    .id("priorities")
+                                    .h(px(31.))
+                                    .px_3()
+                                    .rounded_md()
+                                    .bg(rgb(SURFACE))
+                                    .border_1()
+                                    .border_color(rgb(LINE))
+                                    .when(self.editor.is_none(), |el| {
+                                        el.cursor_pointer().hover(|el| el.bg(rgb(LINE))).on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.focus.focus(window);
+                                                this.priority_scroll.set_offset(Default::default());
+                                                this.editor = Some(crate::priorities::Editor {
+                                                    draft: this.settings.clone(),
+                                                    error: None,
+                                                });
+                                                cx.notify();
+                                            }),
+                                        )
+                                    })
+                                    .child(label("Priorities", 13., IRIS)),
+                            )
+                            .child(
+                                row()
+                                    .id("toggle-mining")
+                                    .flex_none()
+                                    .h(px(31.))
+                                    .rounded_md()
+                                    .px_4()
+                                    .bg(rgb(if !enabled || active { SURFACE } else { IRIS }))
+                                    .text_color(rgb(if !enabled {
+                                        MUTED
+                                    } else if active {
+                                        TEXT
+                                    } else {
+                                        INK
+                                    }))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .when(enabled, |el| {
+                                        el.cursor_pointer()
+                                            .hover(|el| {
+                                                el.bg(rgb(if active { LINE } else { 0xd1bcff }))
+                                            })
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.toggle_mining(cx)
+                                                }),
+                                            )
+                                    })
+                                    .child(button),
+                            ),
+                    )
+                    .child(label(format!("{mode}  ·  Auto-claim on"), 12., MUTED)),
             )
     }
 
@@ -482,7 +567,10 @@ impl Glosser {
                     .child(
                         row()
                             .justify_between()
-                            .child(label("Campaigns", 17., TEXT).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                label("Linked campaigns", 17., TEXT)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
                             .child(label(visible.len().to_string(), 13., MUTED)),
                     )
                     .child(
@@ -565,8 +653,8 @@ impl Glosser {
         } else {
             (
                 IconName::Inbox,
-                "No campaigns yet",
-                "Refresh after joining a Twitch Drops campaign.",
+                "No linked campaigns",
+                "Link a game account on Twitch, then refresh your inventory.",
             )
         };
         column()
@@ -638,7 +726,9 @@ impl Render for Glosser {
                     )
                 },
             )
-            .child(
+            .child(if let Some(editor) = &self.editor {
+                self.priority_editor(editor, cx)
+            } else {
                 div()
                     .flex()
                     .flex_1()
@@ -660,7 +750,7 @@ impl Render for Glosser {
                             .vertical_scrollbar(&self.detail_scroll)
                     } else {
                         self.empty(has_data, cx)
-                    }),
-            )
+                    })
+            })
     }
 }
