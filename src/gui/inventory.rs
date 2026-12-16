@@ -1,0 +1,182 @@
+use crate::model::{Campaign, Dashboard, Reward};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Filter {
+    #[default]
+    All,
+    Active,
+    Upcoming,
+    Expired,
+}
+
+impl Filter {
+    pub const OPTIONS: [Self; 4] = [Self::All, Self::Active, Self::Upcoming, Self::Expired];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Active => "Active",
+            Self::Upcoming => "Upcoming",
+            Self::Expired => "Expired",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Inventory {
+    pub snapshot: Option<Dashboard>,
+    pub loading: bool,
+    pub failed: bool,
+    pub filter: Filter,
+    pub selected: Option<String>,
+    query: String,
+}
+
+impl Inventory {
+    pub fn finish(&mut self, result: Result<Dashboard, String>) {
+        self.loading = false;
+        self.failed = result.is_err();
+        if let Ok(mut snapshot) = result {
+            snapshot
+                .campaigns
+                .sort_by_key(|campaign| match campaign.status.as_str() {
+                    "Active" => 0,
+                    "Upcoming" => 1,
+                    _ => 2,
+                });
+            self.snapshot = Some(snapshot);
+            self.reselect();
+        }
+    }
+
+    pub fn visible(&self) -> impl Iterator<Item = &Campaign> {
+        self.snapshot
+            .iter()
+            .flat_map(|d| &d.campaigns)
+            .filter(|campaign| {
+                (self.filter == Filter::All || self.filter.label() == campaign.status)
+                    && (self.query.is_empty()
+                        || campaign.name.to_lowercase().contains(&self.query)
+                        || campaign.game.to_lowercase().contains(&self.query)
+                        || campaign
+                            .drops
+                            .iter()
+                            .any(|reward| reward.name.to_lowercase().contains(&self.query)))
+            })
+    }
+
+    pub fn search(&mut self, text: &str) {
+        self.query = text.trim().to_lowercase();
+        self.reselect();
+    }
+
+    pub fn change_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.reselect();
+    }
+
+    fn reselect(&mut self) {
+        if !self.visible().any(|c| self.is_selected(c)) {
+            let first = self.visible().next().map(|c| c.id.clone());
+            self.selected = first;
+        }
+    }
+
+    pub fn is_selected(&self, campaign: &Campaign) -> bool {
+        self.selected.as_ref() == Some(&campaign.id)
+    }
+}
+
+pub fn progress(reward: &Reward) -> f32 {
+    if reward.claimed || reward.claimable {
+        1.
+    } else if reward.required > 0 {
+        reward.minutes.clamp(0, reward.required) as f32 / reward.required as f32
+    } else {
+        0.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reward() -> Reward {
+        Reward {
+            id: "r1".into(),
+            name: "Golden Cape".into(),
+            minutes: 15,
+            required: 60,
+            claimed: false,
+            claimable: false,
+        }
+    }
+
+    fn campaign(game: &str, status: &str) -> Campaign {
+        Campaign {
+            id: game.into(),
+            name: format!("{game} Invitational"),
+            game: game.into(),
+            status: status.into(),
+            linked: true,
+            ends_at: String::new(),
+            drops: vec![reward()],
+        }
+    }
+
+    fn snapshot() -> Dashboard {
+        Dashboard {
+            campaigns: vec![campaign("A", "Upcoming"), campaign("B", "Active")],
+            updated_at: "12:15".into(),
+        }
+    }
+
+    #[test]
+    fn filter_and_search_keep_a_visible_selection() {
+        let mut state = Inventory::default();
+        state.finish(Ok(snapshot()));
+        assert_eq!(state.selected.as_deref(), Some("B"));
+        state.search("  gOlDeN  ");
+        assert_eq!(state.visible().count(), 2);
+        state.change_filter(Filter::Upcoming);
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        state.search("B invitational");
+        assert!(state.selected.is_none());
+        state.change_filter(Filter::All);
+        assert_eq!(state.selected.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn refresh_preserves_selection_by_id_and_keeps_last_good_data_on_error() {
+        let mut state = Inventory::default();
+        state.finish(Ok(snapshot()));
+        state.selected = Some("A".into());
+        state.finish(Err("private".into()));
+        assert!(state.failed);
+        assert_eq!(state.visible().count(), 2);
+        state.finish(Ok(snapshot()));
+        assert!(!state.failed);
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        let mut changed = snapshot();
+        changed.campaigns.remove(0);
+        state.finish(Ok(changed));
+        assert_eq!(state.selected.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn progress_handles_missing_and_inconsistent_times() {
+        let mut drop = reward();
+        assert_eq!(progress(&drop), 0.25);
+        drop.minutes = -1;
+        assert_eq!(progress(&drop), 0.);
+        drop.minutes = 120;
+        assert_eq!(progress(&drop), 1.);
+        drop.required = 0;
+        assert_eq!(progress(&drop), 0.);
+        drop.claimable = true;
+        assert_eq!(progress(&drop), 1.);
+        drop.claimable = false;
+        drop.claimed = true;
+        assert_eq!(progress(&drop), 1.);
+    }
+}
