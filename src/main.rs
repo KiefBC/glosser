@@ -1,0 +1,222 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use twitch_miner::{constants, core, settings};
+use twitch_miner::constants::client_type;
+use tracing::{error, info, Level};
+use tracing_subscriber::FmtSubscriber;
+
+#[derive(Parser)]
+#[command(name = "twitch-miner")]
+#[command(about = "Twitch Drops Miner - CLI Edition")]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+
+    #[arg(short, long, global = true)]
+    debug: bool,
+
+    #[arg(long, default_value = "./cookies")]
+    cookies: PathBuf,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    Status,
+    Auth,
+    Inventory,
+    Channels {
+        #[arg(short, long, default_value = "10")]
+        limit: usize,
+    },
+    Run,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    let log_level = if cli.debug { Level::DEBUG } else { Level::INFO };
+    let subscriber = FmtSubscriber::builder()
+        .with_max_level(log_level)
+        .with_target(false)
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
+
+    match cli.command {
+        Some(Commands::Status) => cmd_status(),
+        Some(Commands::Auth) => cmd_auth(cli.cookies).await,
+        Some(Commands::Inventory) => cmd_inventory(cli.cookies).await,
+        Some(Commands::Channels { limit }) => cmd_channels(cli.cookies, limit).await,
+        _ => cmd_run(cli.cookies).await,
+    }
+}
+
+fn cmd_status() -> Result<()> {
+    println!("Twitch Drops Miner - Status");
+    println!("============================");
+    println!();
+    println!("Constants:");
+    println!("  MAX_CHANNELS: {}", constants::MAX_CHANNELS);
+    println!("  MAX_WEBSOCKETS: {}", constants::MAX_WEBSOCKETS);
+    println!("  WATCH_INTERVAL_SECONDS: {}", constants::WATCH_INTERVAL_SECONDS);
+    println!();
+
+    let web = client_type::web();
+    println!("Web Client:");
+    println!("  Client ID: {}", web.client_id);
+    println!("  Client URL: {}", web.client_url);
+    println!();
+
+    println!("Settings:");
+    let settings = settings::Settings::load();
+    println!("  Priority Mode: {:?}", settings.priority_mode());
+    println!("  Excluded Channels: {:?}", settings.exclude());
+    println!("  Priority Channels: {:?}", settings.priority());
+    println!();
+    println!("State machine: InventoryFetch -> GamesUpdate -> ChannelsCleanup -> ChannelsFetch -> ChannelSwitch -> Restart (loop)");
+
+    Ok(())
+}
+
+async fn make_client(cookies_path: PathBuf) -> Result<Arc<tokio::sync::Mutex<core::twitch::TwitchClient>>> {
+    let settings = settings::Settings::load();
+    let twitch = core::twitch::TwitchClient::new(cookies_path, settings);
+    let twitch = Arc::new(tokio::sync::Mutex::new(twitch));
+    {
+        let lock = twitch.lock().await;
+        lock.set_self_arc(Arc::clone(&twitch)).await;
+        let mut ws_pool = lock.websocket.lock().await;
+        ws_pool.set_twitch_client(Arc::clone(&twitch));
+        // Start the periodic reset so the GQL rate limiter's cumulative
+        // counter clears each window; otherwise it deadlocks after capacity.
+        lock.gql_limiter.clone().spawn_reset_task();
+    }
+    Ok(twitch)
+}
+
+async fn cmd_auth(cookies_path: PathBuf) -> Result<()> {
+    println!("Testing authentication...");
+    println!();
+
+    let twitch = make_client(cookies_path).await?;
+    let mut lock = twitch.lock().await;
+
+    match lock.get_auth().await {
+        Ok(auth) => {
+            if auth.is_logged_in() {
+                println!("Authenticated");
+                println!("  User ID: {}", auth.user_id.unwrap_or(0));
+                println!("  Device ID: {}", auth.device_id.as_deref().unwrap_or("unknown"));
+                println!("  Access token: {}", if auth.access_token.is_some() { "present" } else { "missing" });
+            } else {
+                println!("Not authenticated");
+                println!("  Run with no subcommand to trigger browser login");
+            }
+        }
+        Err(e) => {
+            println!("Authentication error: {}", e);
+        }
+    }
+
+    Ok(())
+}
+
+async fn cmd_inventory(cookies_path: PathBuf) -> Result<()> {
+    println!("Fetching inventory...");
+    println!();
+
+    let twitch = make_client(cookies_path).await?;
+    let mut lock = twitch.lock().await;
+
+    // authenticate first so gql requests carry the Authorization header
+    if let Err(e) = lock.get_auth().await {
+        println!("Authentication failed: {}", e);
+        return Ok(());
+    }
+
+    match lock.fetch_inventory().await {
+        Ok(()) => {
+            println!("Inventory fetched");
+            println!("  Campaigns: {}", lock.inventory.len());
+            println!();
+
+            for campaign in &lock.inventory {
+                let name = &campaign.name;
+                let game = &campaign.game.name;
+                println!("  - {} ({})", name, game);
+            }
+        }
+        Err(e) => {
+            println!("Failed to fetch inventory: {}", e);
+        }
+    }
+
+    Ok(())
+}
+
+async fn cmd_channels(cookies_path: PathBuf, limit: usize) -> Result<()> {
+    println!("Fetching channels...");
+    println!();
+
+    let twitch = make_client(cookies_path).await?;
+    let mut lock = twitch.lock().await;
+
+    // authenticate first so gql requests carry the Authorization header
+    if let Err(e) = lock.get_auth().await {
+        println!("Authentication failed: {}", e);
+        return Ok(());
+    }
+
+    if let Err(e) = lock.fetch_inventory().await {
+        println!("Failed to fetch inventory: {}", e);
+        return Ok(());
+    }
+
+    let campaign_count = lock.inventory.len();
+    println!("  Inventory: {} campaigns", campaign_count);
+
+    let inventory = lock.inventory.clone();
+    match lock.fetch_acl_channels(&inventory).await {
+        Ok(channels) => {
+            println!("  ACL channels: {}", channels.len());
+            println!();
+
+            let mut sorted: Vec<String> = channels
+                .iter()
+                .filter_map(|v| {
+                    v.get("name")
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            sorted.sort();
+
+            println!("Top {} channels:", limit.min(sorted.len()));
+            for (i, channel) in sorted.iter().take(limit).enumerate() {
+                println!("  {}. {}", i + 1, channel);
+            }
+        }
+        Err(e) => {
+            println!("Failed to fetch channels: {}", e);
+        }
+    }
+
+    Ok(())
+}
+
+async fn cmd_run(cookies_path: PathBuf) -> Result<()> {
+    info!("Starting Twitch Drops Miner (Rust edition)");
+
+    let twitch = make_client(cookies_path).await?;
+    let mut lock = twitch.lock().await;
+
+    info!("Starting TwitchClient run loop...");
+    if let Err(e) = lock.run().await {
+        error!("TwitchClient run error: {}", e);
+    }
+
+    Ok(())
+}

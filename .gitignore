@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Cookies and auth
+cookies
+*.cookies.json
+
+# Documentation (moved to docs/)
+docs/
+
+# Cloned Python reference repo
+reference_app/
+
+# Shell scripts
+*.sh
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
