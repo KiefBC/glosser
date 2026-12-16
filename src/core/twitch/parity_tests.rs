@@ -1,0 +1,422 @@
+use super::*;
+use crate::constants::{PriorityMode, MAX_CHANNELS};
+use crate::core::channel::Stream;
+use crate::core::inventory::AclChannel;
+use crate::settings::Settings;
+use crate::utils::Game;
+use serde_json::{json, Value};
+use tokio::sync::Mutex;
+use wiremock::{matchers::method, Mock, MockServer, Request, ResponseTemplate};
+
+type ClientRef = Arc<Mutex<TwitchClient>>;
+
+fn client() -> ClientRef {
+    let mut settings = Settings::load();
+    settings.set_exclude(HashSet::new());
+    settings.set_priority(Vec::new());
+    settings.set_priority_mode(PriorityMode::EndingSoonest);
+    settings.set_available_drops_check(false);
+    Arc::new(Mutex::new(TwitchClient::new("unused".into(), settings)))
+}
+
+fn online(twitch: &ClientRef, id: i64, login: &str, game: Game, acl: bool) -> Arc<Mutex<Channel>> {
+    let mut ch = Channel::new(twitch.clone(), id, login.into(), None, acl);
+    ch.set_stream(Stream::new(
+        Arc::new(RwLock::new(ch.clone())),
+        1,
+        Some(game),
+        id,
+        "live".into(),
+        true,
+    ));
+    Arc::new(Mutex::new(ch))
+}
+
+#[tokio::test]
+async fn partial_cleanup_keeps_wanted_streams_and_acl_channels() {
+    let twitch = client();
+    {
+        let mut c = twitch.lock().await;
+        let wanted = Game::new(42, "game".into());
+        let other = Game::new(13, "other".into());
+        c.wanted_games.push(wanted.clone());
+        c.channels
+            .insert(1, online(&twitch, 1, "wanted", wanted, false));
+        c.channels
+            .insert(2, online(&twitch, 2, "unwanted", other.clone(), false));
+        c.channels
+            .insert(3, online(&twitch, 3, "allowed", other, true));
+        c.channels.insert(
+            4,
+            Arc::new(Mutex::new(Channel::new(
+                twitch.clone(),
+                4,
+                "offline".into(),
+                None,
+                false,
+            ))),
+        );
+        c.change_state(State::ChannelsCleanup);
+    }
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    let c = twitch.lock().await;
+    assert_eq!(
+        c.channels.keys().copied().collect::<HashSet<_>>(),
+        HashSet::from([1, 3])
+    );
+}
+
+#[tokio::test]
+async fn full_progress_preserves_channel_and_state_until_claim() {
+    let twitch = client();
+    drop_tests::watching(&twitch).await;
+    twitch.lock().await.change_state(State::Restart);
+    let msg =
+        json!({"type":"drop-progress","data":{"drop_id":"expected","current_progress_min":15}});
+    let signal = twitch.lock().await.state_change.clone();
+    let changed = signal.notified();
+    TwitchClient::process_drops(&twitch, 42, &msg)
+        .await
+        .unwrap();
+    let c = twitch.lock().await;
+    assert_eq!(*c.watching_channel.read(), Some(7));
+    assert!(c.drop_progress.read()["expected"].is_complete());
+    assert!(!c.drops["expected"].base.is_claimed);
+    assert!(tokio::time::timeout(Duration::from_millis(10), changed)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn fallback_uses_game_priority_instead_of_the_broadcaster_name() {
+    let twitch = client();
+    drop_tests::watching(&twitch).await;
+    {
+        let mut c = twitch.lock().await;
+        c.stop_watching();
+        c.settings
+            .write()
+            .set_priority_mode(PriorityMode::PriorityOnly);
+        c.settings.write().set_priority(vec!["game".into()]);
+        c.channels.insert(
+            9,
+            online(&twitch, 9, "game", Game::new(9, "other".into()), false),
+        );
+    }
+    assert_eq!(
+        TwitchClient::watch_target(&twitch).await.map(|(id, _)| id),
+        Some(7)
+    );
+}
+
+#[tokio::test]
+async fn fallback_does_not_pick_a_popular_ineligible_stream() {
+    let twitch = client();
+    drop_tests::watching(&twitch).await;
+    {
+        let mut c = twitch.lock().await;
+        c.stop_watching();
+        c.channels.insert(
+            900,
+            online(&twitch, 900, "popular", Game::new(9, "other".into()), false),
+        );
+    }
+    assert_eq!(
+        TwitchClient::watch_target(&twitch).await.map(|(id, _)| id),
+        Some(7)
+    );
+}
+
+#[tokio::test]
+async fn games_update_excludes_finished_unlinked_and_later_campaigns() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"game":{"streams":{"edges":[]}}}}
+        ])))
+        .mount(&server)
+        .await;
+    let mut inventory = Vec::new();
+    for (id, name) in ["ready", "unlinked", "later", "finished", "soon"]
+        .iter()
+        .enumerate()
+    {
+        let mut data = drop_tests::campaign_data();
+        data["game"] = json!({"id":id+1,"displayName":name});
+        data["id"] = json!(name);
+        match *name {
+            "unlinked" => data["self"]["isAccountConnected"] = json!(false),
+            "later" => data["startAt"] = json!(chrono::Utc::now() + chrono::Duration::hours(2)),
+            "finished" => {
+                for d in data["timeBasedDrops"].as_array_mut().unwrap() {
+                    d["self"]["isClaimed"] = json!(true);
+                }
+            }
+            "soon" => data["startAt"] = json!(chrono::Utc::now() + chrono::Duration::minutes(20)),
+            _ => {}
+        }
+        inventory.push(DropsCampaign::new(twitch.clone(), &data, HashMap::new()).unwrap());
+    }
+    {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.inventory = inventory;
+        c.change_state(State::GamesUpdate);
+    }
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    let c = twitch.lock().await;
+    let games: HashSet<_> = c.wanted_games.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(games, HashSet::from(["ready", "soon"]));
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn blocked_or_rewardless_drops_cannot_make_a_campaign_watchable() {
+    let twitch = client();
+    let mut data = drop_tests::campaign_data();
+    data["timeBasedDrops"][0]["preconditionDrops"] = json!([{"id":"other"}]);
+    data["timeBasedDrops"][1]["endAt"] = json!(chrono::Utc::now() - chrono::Duration::minutes(1));
+    let campaign = DropsCampaign::new(twitch.clone(), &data, HashMap::new()).unwrap();
+    assert!(!campaign.can_earn(None));
+    let mut data = drop_tests::campaign_data();
+    for drop in data["timeBasedDrops"].as_array_mut().unwrap() {
+        drop["benefitEdges"] = json!([]);
+    }
+    let campaign = DropsCampaign::new(twitch, &data, HashMap::new()).unwrap();
+    assert!(!campaign.can_earn(None));
+}
+
+#[tokio::test]
+async fn future_eligibility_excludes_ineligible_drops_and_accounts() {
+    let twitch = client();
+    let mut campaign =
+        DropsCampaign::new(twitch, &drop_tests::campaign_data(), HashMap::new()).unwrap();
+    let stamp = chrono::Utc::now() + chrono::Duration::hours(1);
+    campaign.linked = false;
+    assert!(!campaign.can_earn_within(stamp));
+    campaign.linked = true;
+    campaign
+        .timed_drops
+        .get_mut("expected")
+        .unwrap()
+        .base
+        .is_claimed = true;
+    campaign
+        .timed_drops
+        .get_mut("other")
+        .unwrap()
+        .required_minutes = 0;
+    assert!(!campaign.can_earn_within(stamp));
+}
+
+#[tokio::test]
+async fn availability_check_ignores_missing_stream_but_still_checks_the_allowlist() {
+    let twitch = client();
+    let mut campaign =
+        DropsCampaign::new(twitch.clone(), &drop_tests::campaign_data(), HashMap::new()).unwrap();
+    campaign.allowed_channels.push(AclChannel {
+        id: 7,
+        login: "allowed".into(),
+        display_name: None,
+    });
+    let allowed = Channel::new(twitch.clone(), 7, "allowed".into(), None, true);
+    let other = Channel::new(twitch, 8, "other".into(), None, true);
+    assert!(campaign.can_earn_channel(&allowed, true));
+    assert!(!campaign.can_earn_channel(&allowed, false));
+    assert!(!campaign.can_earn_channel(&other, true));
+}
+
+#[tokio::test]
+async fn channel_limit_applies_after_checking_all_distinct_allowed_streams() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    let last = MAX_CHANNELS as i64 + 1;
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            let operations = req.body_json::<Vec<Value>>().unwrap();
+            let rows: Vec<_> = operations
+                .iter()
+                .map(|op| {
+                    let login = op["variables"]["channel"].as_str().unwrap();
+                    let id = login.parse::<i64>().unwrap();
+                    let stream = (id == last).then(|| json!({"id":1,"viewersCount":100}));
+                    json!({"data":{"user":{
+                        "id": id,
+                        "stream": stream,
+                        "broadcastSettings":{"game":{"id":"42","displayName":"game"}}
+                    }}})
+                })
+                .collect();
+            ResponseTemplate::new(200).set_body_json(rows)
+        })
+        .mount(&server)
+        .await;
+    let mut campaign =
+        DropsCampaign::new(twitch.clone(), &drop_tests::campaign_data(), HashMap::new()).unwrap();
+    for id in std::iter::once(1).chain(1..=last) {
+        campaign.allowed_channels.push(AclChannel {
+            id,
+            login: id.to_string(),
+            display_name: None,
+        });
+    }
+    {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.gql_limiter = Arc::new(RateLimiter::new(100, 1));
+        c.wanted_games.push(campaign.game.clone());
+        c.inventory.push(campaign);
+        c.change_state(State::ChannelsFetch);
+    }
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    let c = twitch.lock().await;
+    assert!(
+        c.channels.contains_key(&last),
+        "the only live channel was discarded"
+    );
+    assert!(c.can_watch(&*c.channels[&last].lock().await));
+    assert_eq!(c.channels.len(), MAX_CHANNELS);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|req| req.body_json::<Vec<Value>>().unwrap().len())
+            .sum::<usize>(),
+        last as usize
+    );
+}
+
+#[tokio::test]
+async fn null_stream_stays_offline_and_is_not_queried_for_drops() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"user":{
+                "id":"7", "stream":null,
+                "broadcastSettings":{"game":{"id":"42","name":"game"}}
+            }}}
+        ])))
+        .mount(&server)
+        .await;
+    let mut channels = [online(
+        &twitch,
+        7,
+        "allowed",
+        Game::new(42, "game".into()),
+        true,
+    )];
+    let transport = {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.gql_transport().await.unwrap()
+    };
+    transport
+        .bulk_check_online(&twitch, &mut channels, true)
+        .await
+        .unwrap();
+    assert!(channels[0].lock().await.offline());
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn directory_duplicates_do_not_replace_allowed_channels() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"game":{"streams":{"edges":[{"node":{
+                "broadcaster":{"id":"7","login":"allowed"},
+                "id":1,"game":{"id":"42","name":"game"},"viewersCount":1
+            }}]}}}}
+        ])))
+        .mount(&server)
+        .await;
+    drop_tests::watching(&twitch).await;
+    {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.channels.get(&7).unwrap().lock().await.acl_based = true;
+        c.change_state(State::ChannelsFetch);
+    }
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    let c = twitch.lock().await;
+    assert!(c.channels[&7].lock().await.acl_based);
+}
+
+#[tokio::test]
+async fn game_priority_applies_to_namesake_channels_in_the_fallback_scorer() {
+    let twitch = client();
+    let channel = online(&twitch, 7, "other", Game::new(42, "game".into()), false);
+    let priority = Channel::get_watch_priority(
+        7,
+        &channel,
+        &HashMap::new(),
+        &HashSet::from(["other".to_owned()]),
+        &["game".to_owned()],
+        PriorityMode::PriorityOnly,
+    )
+    .await;
+    assert!(priority.is_some());
+    assert!(Channel::get_watch_priority(
+        7,
+        &channel,
+        &HashMap::new(),
+        &HashSet::from(["game".to_owned()]),
+        &[],
+        PriorityMode::EndingSoonest
+    )
+    .await
+    .is_none());
+}
+
+#[test]
+fn first_drop_skips_ineligible_campaigns_and_zero_minute_rewards() {
+    let mut campaign =
+        DropsCampaign::new(client(), &drop_tests::campaign_data(), HashMap::new()).unwrap();
+    assert_eq!(campaign.first_drop().unwrap().base.id, "expected");
+    campaign
+        .timed_drops
+        .get_mut("expected")
+        .unwrap()
+        .required_minutes = 0;
+    assert_eq!(campaign.first_drop().unwrap().base.id, "other");
+    campaign.linked = false;
+    assert!(campaign.first_drop().is_none());
+}
+
+#[tokio::test]
+async fn switching_preserves_allowlist_and_viewer_order_for_the_same_game() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"sendSpadeEvents":{"statusCode":204}}}
+        ])))
+        .mount(&server)
+        .await;
+    drop_tests::watching(&twitch).await;
+    let preferred = {
+        let mut c = twitch.lock().await;
+        c.stop_watching();
+        c.gql_endpoint = server.uri();
+        let game = c.wanted_games[0].clone();
+        for id in [8, 9] {
+            c.channels
+                .insert(id, online(&twitch, id, "candidate", game.clone(), false));
+        }
+        let ids: Vec<_> = c.channels.keys().copied().collect();
+        for (id, acl, viewers) in [(ids[0], false, 100), (ids[1], true, 1), (ids[2], true, 5)] {
+            let mut ch = c.channels[&id].lock().await;
+            ch.acl_based = acl;
+            ch.stream.as_ref().unwrap().write().viewers = viewers;
+        }
+        ids[2]
+    };
+    TwitchClient::switch_channel(&twitch).await;
+    assert_eq!(
+        *twitch.lock().await.watching_channel.read(),
+        Some(preferred)
+    );
+}

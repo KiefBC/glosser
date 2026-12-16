@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use parking_lot::RwLock;
 use reqwest::{Client, cookie::Jar, StatusCode};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1067,6 +1068,9 @@ impl GqlTransport {
 impl TwitchClient {
     async fn commit_inventory(&mut self, inventory: Vec<DropsCampaign>) -> Result<()> {
         self.inventory = inventory;
+        for campaign in &mut self.inventory {
+            campaign.settings = Some(self.settings.clone());
+        }
         self.attempted_instances.clear();
         self.campaigns.clear();
         self.drops.clear();
@@ -1083,12 +1087,11 @@ impl TwitchClient {
         let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
         
         for campaign in &self.inventory {
-            // Check if campaign can earn within next hour (campaign_can_earn_within)
             let start = campaign.starts_at;
             let end = campaign.ends_at;
             
             // If campaign can earn within next hour, add its time triggers
-            if start < next_hour && end > chrono::Utc::now() {
+            if campaign.can_earn_within(next_hour) {
                 switch_triggers.insert(start);
                 switch_triggers.insert(end);
                 
@@ -1464,7 +1467,7 @@ impl GqlTransport {
             let available_gql_ops: Vec<GQLOperation> = acl_streams_map
                 .iter()
                 .filter_map(|(channel_id, channel_data)| {
-                    if channel_data.get("stream").is_some() {
+                    if channel_data["stream"].is_object() {
                         let query = &crate::constants::gql_queries()["AvailableDrops"];
                         Some(
                             GQLOperation::new(&query.operation_name, "")
@@ -1502,15 +1505,11 @@ impl GqlTransport {
             };
             
             if let Some(channel_data) = acl_streams_map.get(&channel_id) {
-                if channel_data.get("stream").is_some() {
-                    let available_drops = acl_available_drops_map
-                        .get(&channel_id)
-                        .cloned()
-                        .unwrap_or_default();
-                    
-                    let mut channel = channel_arc.lock().await;
-                    channel.external_update(twitch, channel_data, &available_drops);
-                }
+                let available_drops = acl_available_drops_map
+                    .get(&channel_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                channel_arc.lock().await.external_update(twitch, channel_data, available_drops);
             }
         }
 
@@ -1845,49 +1844,12 @@ impl TwitchClient {
         self.watching_restart.notify_waiters();
     }
 
-    /// Check if a campaign can be earned within a future timestamp.
-    /// Mirrors Python's DropsCampaign.can_earn_within (inventory.py:488).
-    fn campaign_can_earn_within(campaign: &crate::core::inventory::DropsCampaign, stamp: chrono::DateTime<chrono::Utc>) -> bool {
-        let now = chrono::Utc::now();
-        
-        // Check campaign is valid (not expired)
-        if !campaign.valid {
-            return false;
-        }
-        
-        // Check campaign ends in the future
-        if campaign.ends_at <= now {
-            return false;
-        }
-        
-        // Check campaign starts before the stamp
-        if campaign.starts_at >= stamp {
-            return false;
-        }
-        
-        // Check if any drop can be earned within the stamp
-        for drop in campaign.drops() {
-            // Check drop ends in the future
-            if drop.base.ends_at <= now {
-                continue;
-            }
-            
-            // Check drop starts before the stamp
-            if drop.base.starts_at >= stamp {
-                continue;
-            }
-            
-            // If we get here, this drop can be earned within the stamp
-            return true;
-        }
-        
-        false
-    }
-
-    /// Get the viewers key for a channel (for sorting).
-    /// Mirrors Python's _viewers_key (twitch.py:663).
-    fn viewers_key(channel: &crate::core::channel::Channel) -> i64 {
-        channel.viewers().unwrap_or(-1)
+    fn channel_rank(&self, channel: &Channel) -> (i64, Reverse<bool>, Reverse<i64>) {
+        (
+            self.get_priority(channel),
+            Reverse(channel.acl_based),
+            Reverse(channel.viewers().unwrap_or(-1)),
+        )
     }
 
     /// Main run loop
@@ -2106,13 +2068,17 @@ impl TwitchClient {
 
                     let priority_only = priority_mode == crate::constants::PriorityMode::PriorityOnly;
 
-                    // Extract games from sorted campaigns
+                    let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
                     for campaign in &sorted_campaigns {
                         let game = campaign.game.clone();
                         let not_excluded = !exclude.contains(&game.name);
                         let in_priority = !priority_only || priority.contains(&game.name);
 
-                        if not_excluded && in_priority && !client.wanted_games.contains(&game) {
+                        if not_excluded
+                            && in_priority
+                            && !client.wanted_games.contains(&game)
+                            && campaign.can_earn_within(next_hour)
+                        {
                             client.wanted_games.push(game);
                         }
                     }
@@ -2139,61 +2105,11 @@ impl TwitchClient {
                         // No games selected or full cleanup: remove everything
                         client.channels.keys().cloned().collect()
                     } else {
-                        // Remove channels that:
-                        // - aren't ACL-based
-                        // - and are offline OR online but not streaming a wanted game
-                        client.channels
-                            .iter()
-                            .filter_map(|(channel_id, channel_arc)| {
-                                // Block to lock the channel and check its state
-                                let should_remove = {
-                                    // Use a blocking lock since we're in an async context but need synchronous access
-                                    let channel = channel_arc.try_lock();
-                                    match channel {
-                                        Ok(channel) => {
-                                            // Check if channel is ACL-based
-                                            if channel.acl_based {
-                                                // ACL channels are always kept
-                                                false
-                                            } else {
-                                                // For directory channels, check if offline or streaming a wanted game
-                                                if channel.offline() {
-                                                    // Offline directory channels are removed
-                                                    true
-                                                } else {
-                                                    // Online: check if streaming a wanted game
-                                                    let stream = channel.stream.as_ref();
-                                                    if let Some(stream_arc) = stream {
-                                                        let stream = stream_arc.read();
-                                                        if let Some(ref game) = stream.game {
-                                                            // Check if game is in wanted_games
-                                                            client.wanted_games.contains(game)
-                                                        } else {
-                                                            // No game info, remove
-                                                            true
-                                                        }
-                                                    } else {
-                                                        // No stream, remove
-                                                        true
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        Err(_) => {
-                                            // Lock failed, keep the channel for safety
-                                            warn!("Failed to lock channel {} for cleanup check", channel_id);
-                                            false
-                                        }
-                                    }
-                                };
-                                
-                                if should_remove {
-                                    Some(*channel_id)
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect()
+                        client.channels.iter().filter_map(|(&id, channel)| {
+                            let channel = channel.try_lock().ok()?;
+                            let wanted = channel.game().is_some_and(|game| client.wanted_games.contains(&game));
+                            (!channel.acl_based && !wanted).then_some(id)
+                        }).collect()
                     };
                     
                     if !to_remove_channels.is_empty() {
@@ -2245,7 +2161,9 @@ impl TwitchClient {
 
                     // Split campaigns into ACL-based and no-ACL games
                     let mut no_acl_games: Vec<crate::utils::Game> = Vec::new();
-                    let mut acl_channels_json: Vec<serde_json::Value> = Vec::new();
+                    let existing_ids: HashSet<_> = client.channels.keys().copied().collect();
+                    let mut seen = existing_ids.clone();
+                    let mut acl_channels = Vec::new();
                     
                     // Calculate next_hour for can_earn_within check
                     let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
@@ -2261,69 +2179,41 @@ impl TwitchClient {
                         }
                         
                         // Check if campaign can earn within next_hour
-                        if !Self::campaign_can_earn_within(campaign, next_hour) {
+                        if !campaign.can_earn_within(next_hour) {
                             continue;
                         }
                         
-                        // ACL channels: check if campaign has allowed_channels
-                        if !campaign.allowed_channels.is_empty() {
-                            // Channel::from_acl expects `name` (login) per reference_app/channel.py:191-198
-                            for ch in &campaign.allowed_channels {
-                                acl_channels_json.push(serde_json::json!({
-                                    "id": ch.id,
-                                    "name": ch.login,
-                                    "displayName": ch.display_name,
-                                    "acl_based": true,
-                                }));
-                            }
-                        } else {
-                            // No ACL, add the game to no_acl list
+                        if campaign.allowed_channels.is_empty() {
                             if !no_acl_games.contains(&campaign.game) {
                                 no_acl_games.push(campaign.game.clone());
                             }
+                        } else {
+                            acl_channels.extend(campaign.allowed_channels.iter()
+                                .filter(|ch| seen.insert(ch.id))
+                                .cloned());
                         }
                     }
-                    
-                    info!("Found {} ACL channels and {} no-ACL games", acl_channels_json.len(), no_acl_games.len());
-                    
                     drop(client);
 
-                    // Remove ACL channels that already exist in new_channels
-                    let mut existing_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-                    for ch in new_channels.iter() {
-                        let ch_lock = ch.lock().await;
-                        existing_ids.insert(ch_lock.id);
-                    }
-                    
-                    acl_channels_json.retain(|ch| {
-                        let id = ch.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                        !existing_ids.contains(&id)
-                    });
-                    
-                    // Trim ACL channels to MAX_CHANNELS before bulk_check_online to reduce cost
-                    // Mirrors Python's trimming at twitch.py:853-854, but applied earlier to avoid
-                    // checking online status for channels that will be discarded after sorting.
-                    let max_channels = crate::constants::MAX_CHANNELS;
-                    if acl_channels_json.len() > max_channels {
-                        info!("Trimming ACL channels from {} to MAX_CHANNELS ({})", acl_channels_json.len(), max_channels);
-                        acl_channels_json.truncate(max_channels);
-                    }
-                    
                     let discover = async {
-                        if !acl_channels_json.is_empty() {
-                            let mut channels = Vec::new();
-                            for data in acl_channels_json {
-                                match Channel::from_acl(twitch.clone(), &data) {
-                                    Ok(ch) => channels.push(Arc::new(tokio::sync::Mutex::new(ch))),
-                                    Err(err) => warn!("Failed to create ACL channel: {err}"),
-                                }
-                            }
+                        if !acl_channels.is_empty() {
+                            let mut channels: Vec<_> = acl_channels.into_iter().map(|ch| {
+                                let channel = Channel::new(twitch.clone(), ch.id, ch.login, ch.display_name, true);
+                                Arc::new(tokio::sync::Mutex::new(channel))
+                            }).collect();
                             transport.bulk_check_online(twitch, &mut channels, check).await?;
                             new_channels.extend(channels);
                         }
                         for game in &no_acl_games {
                             match transport.get_live_streams(twitch, game, 20, true).await {
-                                Ok(streams) => new_channels.extend(streams),
+                                Ok(streams) => {
+                                    for channel in streams {
+                                        let id = channel.lock().await.id;
+                                        if seen.insert(id) {
+                                            new_channels.push(channel);
+                                        }
+                                    }
+                                }
                                 Err(err) => warn!("Failed to fetch live streams: {err}"),
                             }
                         }
@@ -2339,47 +2229,21 @@ impl TwitchClient {
                         continue;
                     }
 
-                    // Sort channels: by viewers (desc), then ACL-based (desc), then priority.
-                    // Mirrors Python (twitch.py:845-849): three sequential stable sorts.
-                    // NOTE: Viewers sort also ensures ONLINE channels are sorted to the top.
-                    // We extract sort keys first (locking one channel at a time via .await)
-                    // to avoid the blocking_lock deadlock of a two-lock comparator.
-                    info!("Sorting {} channels before sort", new_channels.len());
-                    let mut sort_keys: Vec<(i64, bool, i64)> = Vec::with_capacity(new_channels.len());
-                    for ch in new_channels.iter() {
-                        let guard = ch.lock().await;
-                        let viewers = Self::viewers_key(&guard);
-                        let acl_based = guard.acl_based;
-                        let priority = client.get_priority(&guard);
-                        sort_keys.push((viewers, acl_based, priority));
+                    let mut ranked = Vec::with_capacity(new_channels.len());
+                    for channel in new_channels {
+                        let (rank, id) = {
+                            let guard = channel.lock().await;
+                            (client.channel_rank(&guard), guard.id)
+                        };
+                        ranked.push((rank, id, channel));
                     }
-
-                    // Build an index permutation and apply the three sequential stable sorts.
-                    let mut order: Vec<usize> = (0..new_channels.len()).collect();
-                    // 1) viewers descending
-                    order.sort_by(|&i, &j| sort_keys[j].0.cmp(&sort_keys[i].0));
-                    // 2) acl_based descending (true first), stable
-                    order.sort_by(|&i, &j| sort_keys[j].1.cmp(&sort_keys[i].1));
-                    // 3) priority ascending, stable
-                    order.sort_by(|&i, &j| sort_keys[i].2.cmp(&sort_keys[j].2));
-
-                    let sorted_channels: Vec<Arc<tokio::sync::Mutex<crate::core::channel::Channel>>> =
-                        order.iter().map(|&i| Arc::clone(&new_channels[i])).collect();
-                    new_channels = sorted_channels;
-                    
-                    // Trim to MAX_CHANNELS
-                    let max_channels = crate::constants::MAX_CHANNELS;
-                    if new_channels.len() > max_channels {
-                        info!("Trimming channels from {} to MAX_CHANNELS ({})", new_channels.len(), max_channels);
-                        new_channels.truncate(max_channels);
-                    }
-                    
+                    ranked.sort_by_key(|(rank, _, _)| *rank);
+                    ranked.truncate(crate::constants::MAX_CHANNELS);
                     client.channels.clear();
-                    for channel in &new_channels {
-                        let channel_lock = channel.lock().await;
-                        client.channels.insert(channel_lock.id, Arc::clone(channel));
+                    for (_, id, channel) in ranked {
+                        client.channels.insert(id, channel);
                     }
-                    
+
                     info!("Stored {} channels", client.channels.len());
 
                     {
@@ -2437,10 +2301,7 @@ impl TwitchClient {
                         let channel_lock = channel.lock().await;
                         if client.can_watch(&channel_lock) {
                             if let Some(active_campaign) = client.get_active_campaign(Some(&channel_lock)) {
-                                // Extract the first drop from the campaign
-                                let mut drops: Vec<_> = active_campaign.drops().collect();
-                                drops.sort_by_key(|d| d.base.starts_at);
-                                if let Some(first_drop) = drops.first() {
+                                if let Some(first_drop) = active_campaign.first_drop() {
                                     // Display the drop ID and required minutes
                                     debug!(
                                         "Active campaign {} first drop: {} ({} minutes)",
@@ -2475,7 +2336,7 @@ impl TwitchClient {
             let candidate = candidates
                 .iter()
                 .filter(|c| Some(c.id) != current && client.should_switch(c, watching))
-                .min_by_key(|c| client.get_priority(c));
+                .min_by_key(|c| client.channel_rank(c));
             let Some(channel) = candidate else {
                 if let Some(channel) = watching.filter(|c| client.can_watch(c)) {
                     info!("Continuing to watch {}", channel.name());
@@ -2511,37 +2372,29 @@ impl TwitchClient {
     async fn watch_target(
         twitch: &Arc<tokio::sync::Mutex<Self>>,
     ) -> Option<(i64, Arc<tokio::sync::Mutex<Channel>>)> {
-        let (channels, settings, progress) = {
+        let channels = {
             let client = twitch.lock().await;
             if let Some(id) = *client.watching_channel.read() {
                 if let Some(channel) = client.channels.get(&id) {
                     return Some((id, Arc::clone(channel)));
                 }
             }
-            let settings = client.settings.read();
-            let priority = (
-                settings.exclude().clone(),
-                settings.priority().to_vec(),
-                settings.priority_mode(),
-            );
-            let progress = client.drop_progress.read().clone();
-            (client.channels.clone(), priority, progress)
+            client.channels.clone()
         };
-        let (exclude, priority, mode) = settings;
-        let mut best = None;
-        let mut best_priority = f64::MIN;
+        let mut candidates = Vec::with_capacity(channels.len());
         for (id, channel) in channels {
-            if let Some((_, score)) =
-                Channel::get_watch_priority(id, &channel, &progress, &exclude, &priority, mode)
-                    .await
-            {
-                if score > best_priority {
-                    best_priority = score;
-                    best = Some((id, channel));
-                }
-            }
+            let snapshot = channel.lock().await.clone();
+            candidates.push((id, channel, snapshot));
         }
-        best
+
+        let client = twitch.lock().await;
+        candidates.into_iter()
+            .filter(|(id, channel, snapshot)| {
+                client.channels.get(id).is_some_and(|current| Arc::ptr_eq(current, channel))
+                    && client.can_watch(snapshot)
+            })
+            .min_by_key(|(_, _, ch)| client.channel_rank(ch))
+            .map(|(id, channel, _)| (id, channel))
     }
 
     async fn watch_loop(twitch: &Arc<tokio::sync::Mutex<Self>>) {
@@ -3029,8 +2882,6 @@ impl TwitchClient {
             }
             if let ProgressUpdate::Completed = client.record_progress(&snapshot, drop_id, minutes) {
                 info!("Drop {drop_id} completed on channel {}", snapshot.id);
-                client.stop_watching();
-                client.change_state(State::Restart);
             }
         }
         Ok(())
@@ -3256,11 +3107,18 @@ mod watch_tests {
             .await;
 
         let twitch = client(State::Restart);
+        let campaign = DropsCampaign::new(twitch.clone(), &drop_tests::campaign_data(), HashMap::new()).unwrap();
+        let game = campaign.game.clone();
+        {
+            let mut client = twitch.lock().await;
+            client.wanted_games.push(game.clone());
+            client.inventory.push(campaign);
+        }
         let mut channel = Channel::new(Arc::clone(&twitch), 1, "online".into(), None, false);
         let mut stream = Stream::new(
             Arc::new(RwLock::new(channel.clone())),
             1,
-            None,
+            Some(game),
             1,
             "test".into(),
             true,
@@ -3319,3 +3177,6 @@ pub(super) mod drop_tests;
 
 #[cfg(test)]
 mod gql_tests;
+
+#[cfg(test)]
+mod parity_tests;

@@ -745,7 +745,7 @@ impl Channel {
         channel_data: &serde_json::Value,
         available_drops: &[serde_json::Value],
     ) {
-        if channel_data.get("stream").is_none() {
+        if !channel_data["stream"].is_object() {
             self.stream = None;
             return;
         }
@@ -830,22 +830,15 @@ impl Channel {
             return None;
         }
         
-        // Check exclude list
-        let channel_name = channel.name().to_lowercase();
-        if exclude_list.contains(&channel_name) {
-            debug!("Skipping excluded channel: {}", channel_name);
+        let game = channel.game()?;
+        if exclude_list.contains(&game.name) {
             return None;
         }
-        
-        // Check priority list
-        let is_priority = priority_list.iter().any(|p| p.to_lowercase() == channel_name);
-        
-        // In PriorityOnly mode, skip non-priority channels
+        let is_priority = priority_list.contains(&game.name);
         if matches!(priority_mode, crate::constants::PriorityMode::PriorityOnly) && !is_priority {
-            debug!("Skipping non-priority channel in PriorityOnly mode: {}", channel_name);
             return None;
         }
-        
+
         // Calculate priority based on drop progress
         let mut best_score = 0.0f64;
         let mut has_progress = false;

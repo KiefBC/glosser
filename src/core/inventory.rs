@@ -470,6 +470,7 @@ impl AclChannel {
 /// Represents a drops campaign
 #[derive(Clone)]
 pub struct DropsCampaign {
+    pub(crate) settings: Option<Arc<parking_lot::RwLock<crate::settings::Settings>>>,
     pub twitch: Arc<Mutex<TwitchClient>>,
     pub id: String,
     pub name: String,
@@ -572,7 +573,9 @@ impl DropsCampaign {
             })
             .unwrap_or_default();
 
+        let settings = twitch.try_lock().ok().map(|client| client.settings.clone());
         Ok(Self {
+            settings,
             twitch,
             id,
             name,
@@ -603,8 +606,10 @@ impl DropsCampaign {
 
     pub fn eligible(&self) -> bool {
         if self.has_badge_or_emote() {
-            // TODO: Check settings.enable_badges_emotes when settings are passed to campaign
-            return true;
+            return self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.read().enable_badges_emotes());
         }
         self.linked
     }
@@ -629,44 +634,48 @@ impl DropsCampaign {
     /// Check if this campaign can earn on the given channel (or any channel if None).
     /// Mirrors Python's _base_can_earn (reference_app/inventory.py:448-467).
     pub fn base_can_earn(&self, channel: Option<&crate::core::channel::Channel>) -> bool {
-        // eligible AND active AND (no channel specified or channel checks pass)
+        self.channel_matches(channel, false)
+    }
+
+    fn channel_matches(
+        &self,
+        channel: Option<&crate::core::channel::Channel>,
+        ignore_channel_status: bool,
+    ) -> bool {
         if !self.eligible() || !self.active() {
             return false;
         }
-        
-        if let Some(ch) = channel {
-            // Check ACL if present
-            if !self.allowed_channels.is_empty()
-                && !self.allowed_channels.iter().any(|c| c.id == ch.id)
-            {
-                return false;
-            }
-            // Check game match (unless ignore_channel_status is true, but that's handled by can_earn_channel)
-            let game_matches = ch
-                .game()
-                .map(|g| g.id == self.game.id)
-                .unwrap_or(false);
-            if !game_matches && !self.game.is_special() {
-                return false;
-            }
-        }
-        
-        true
+        let Some(channel) = channel else { return true };
+        (self.allowed_channels.is_empty() || self.allowed_channels.iter().any(|c| c.id == channel.id))
+            && (ignore_channel_status
+                || self.game.is_special()
+                || channel.game().is_some_and(|g| g == self.game))
     }
 
-    /// Check if this campaign can earn on the given channel (or any channel if None).
-    /// Mirrors Python's can_earn (reference_app/inventory.py:479-486).
     pub fn can_earn(&self, channel: Option<&crate::core::channel::Channel>) -> bool {
-        // _base_can_earn AND any drop can earn
-        self.base_can_earn(channel) && self.drops().any(|d| d.base_can_earn())
+        self.base_can_earn(channel) && self.drops().any(|d| d.can_earn(&self.timed_drops))
     }
 
     pub fn can_earn_channel(
         &self,
         channel: &crate::core::channel::Channel,
-        _ignore_channel_status: bool,
+        ignore_channel_status: bool,
     ) -> bool {
-        self.base_can_earn(Some(channel)) && self.can_earn(Some(channel))
+        self.channel_matches(Some(channel), ignore_channel_status)
+            && self.drops().any(|d| d.can_earn(&self.timed_drops))
+    }
+
+    pub fn can_earn_within(&self, stamp: DateTime<Utc>) -> bool {
+        let now = Utc::now();
+        self.eligible()
+            && self.valid
+            && self.ends_at > now
+            && self.starts_at < stamp
+            && self.drops().any(|d| {
+                d.base.ends_at > now
+                    && d.base.starts_at < stamp
+                    && d.base_earn_conditions(&self.timed_drops)
+            })
     }
 
     pub fn remaining_drops(&self) -> usize {
@@ -701,8 +710,11 @@ impl DropsCampaign {
     }
 
     pub fn first_drop(&self) -> Option<&TimedDrop> {
+        if !self.base_can_earn(None) {
+            return None;
+        }
         self.drops()
-            .filter(|d| d.base.can_earn(&self.timed_drops))
+            .filter(|d| d.can_earn(&self.timed_drops))
             .min_by_key(|d| d.remaining_minutes())
     }
 

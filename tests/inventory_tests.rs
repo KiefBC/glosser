@@ -274,14 +274,21 @@ fn test_not_eligible_when_unlinked_without_badge() {
 }
 
 #[test]
-fn test_eligible_when_unlinked_but_badge() {
-    // A badge/emote drop is eligible even without an account link.
-    let mut data = campaign_json(12345);
-    data["self"] = json!({ "isAccountConnected": false });
-    data["timeBasedDrops"] = json!([drop_json("d1", 60, 0, "BADGE")]);
-
-    let campaign = DropsCampaign::new(client(), &data, HashMap::new()).unwrap();
-    assert!(campaign.eligible());
+fn badge_and_emote_eligibility_follows_settings_even_while_client_is_locked() {
+    for kind in ["BADGE", "EMOTE"] {
+        for linked in [true, false] {
+            let twitch = client();
+            let mut data = campaign_json(12345);
+            data["self"] = json!({ "isAccountConnected": linked });
+            data["timeBasedDrops"] = json!([drop_json("d1", 60, 0, kind)]);
+            let campaign = DropsCampaign::new(twitch.clone(), &data, HashMap::new()).unwrap();
+            let c = twitch.try_lock().unwrap();
+            c.settings.write().set_enable_badges_emotes(false);
+            assert!(!campaign.eligible());
+            c.settings.write().set_enable_badges_emotes(true);
+            assert!(campaign.eligible());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
