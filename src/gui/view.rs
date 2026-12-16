@@ -341,7 +341,7 @@ fn details(campaign: &Campaign) -> Div {
 impl Glosser {
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let loading = self.inventory.loading;
-        let failed = self.inventory.failed;
+        let failed = self.inventory.error.is_some();
         let updated = self.inventory.snapshot.as_ref().map(|s| &s.updated_at);
         row()
             .h(px(66.))
@@ -482,12 +482,8 @@ impl Glosser {
                 "Loading inventory",
                 "Fetching your Twitch Drops…",
             )
-        } else if self.inventory.failed {
-            (
-                IconName::TriangleAlert,
-                "Inventory unavailable",
-                "Check your connection and Twitch sign-in, then retry.",
-            )
+        } else if let Some(message) = self.inventory.error {
+            (IconName::TriangleAlert, "Inventory unavailable", message)
         } else {
             (
                 IconName::Inbox,
@@ -545,7 +541,7 @@ impl Render for Glosser {
             .on_key_down(cx.listener(Self::on_key))
             .child(self.toolbar(cx))
             .when(
-                self.inventory.failed && self.inventory.snapshot.is_some(),
+                self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
                 |el| {
                     el.child(
                         row()

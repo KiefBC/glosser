@@ -26,26 +26,29 @@ impl Filter {
 pub struct Inventory {
     pub snapshot: Option<Dashboard>,
     pub loading: bool,
-    pub failed: bool,
+    pub error: Option<&'static str>,
     pub filter: Filter,
     pub selected: Option<String>,
     query: String,
 }
 
 impl Inventory {
-    pub fn finish(&mut self, result: Result<Dashboard, String>) {
+    pub fn finish(&mut self, result: Result<Dashboard, &'static str>) {
         self.loading = false;
-        self.failed = result.is_err();
-        if let Ok(mut snapshot) = result {
-            snapshot
-                .campaigns
-                .sort_by_key(|campaign| match campaign.status.as_str() {
-                    "Active" => 0,
-                    "Upcoming" => 1,
-                    _ => 2,
-                });
-            self.snapshot = Some(snapshot);
-            self.reselect();
+        match result {
+            Err(message) => self.error = Some(message),
+            Ok(mut snapshot) => {
+                self.error = None;
+                snapshot
+                    .campaigns
+                    .sort_by_key(|campaign| match campaign.status.as_str() {
+                        "Active" => 0,
+                        "Upcoming" => 1,
+                        _ => 2,
+                    });
+                self.snapshot = Some(snapshot);
+                self.reselect();
+            }
         }
     }
 
@@ -147,15 +150,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_session_shows_sign_in_instructions_until_retry_succeeds() {
+        let mut state = Inventory::default();
+        let hint = "Run twitch-miner auth to sign in.";
+        state.finish(Err(hint));
+        assert_eq!(state.error, Some(hint));
+        assert!(state.snapshot.is_none());
+        state.finish(Ok(snapshot()));
+        assert!(state.error.is_none());
+    }
+
+    #[test]
     fn refresh_preserves_selection_by_id_and_keeps_last_good_data_on_error() {
         let mut state = Inventory::default();
         state.finish(Ok(snapshot()));
         state.selected = Some("A".into());
-        state.finish(Err("private".into()));
-        assert!(state.failed);
+        state.finish(Err("Could not refresh inventory."));
+        assert!(state.error.is_some());
         assert_eq!(state.visible().count(), 2);
         state.finish(Ok(snapshot()));
-        assert!(!state.failed);
+        assert!(state.error.is_none());
         assert_eq!(state.selected.as_deref(), Some("A"));
         let mut changed = snapshot();
         changed.campaigns.remove(0);
