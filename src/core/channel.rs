@@ -5,9 +5,10 @@ use flate2::Compression;
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
-use crate::constants::{GQLPersistedQuery, gql_queries};
+use crate::constants::{GQLQuery, gql_queries};
+use crate::core::twitch::{GQLOperation, TwitchClient};
 use crate::utils::{Game, isonow, json_minify};
 
 /// Represents a live stream
@@ -74,14 +75,28 @@ impl Stream {
         }
     }
 
-    pub fn from_get_stream(channel: Arc<RwLock<Channel>>, channel_data: &serde_json::Value) -> Result<Self> {
+    /// Build a `Stream` from a GetStreamInfo user object.
+    ///
+    /// `available_drops_check` is read by the caller and passed in rather than
+    /// fetched via `blocking_lock()`: the async callers already hold the client
+    /// mutex, and `bulk_check_online` holds it through `&mut self`.
+    pub fn from_get_stream(
+        channel: Arc<RwLock<Channel>>,
+        channel_data: &serde_json::Value,
+        available_drops_check: bool,
+    ) -> Result<Self> {
         let stream = channel_data.get("stream").ok_or_else(|| anyhow::anyhow!("Missing 'stream' field"))?;
         let settings = channel_data.get("broadcastSettings").ok_or_else(|| anyhow::anyhow!("Missing 'broadcastSettings' field"))?;
 
         let id = stream.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
         let viewers = stream.get("viewersCount").and_then(|v| v.as_i64()).unwrap_or(0);
-        let title = stream.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        
+        // Python reads the title off broadcastSettings (reference_app/channel.py:92)
+        let title = settings
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
         let game = settings.get("game").and_then(Game::from_json);
 
         Ok(Self::new(
@@ -90,7 +105,7 @@ impl Stream {
             game,
             viewers,
             title,
-            true, // TODO: check settings.available_drops_check when settings module is ported
+            !available_drops_check,
         ))
     }
 
@@ -109,7 +124,7 @@ impl Stream {
         Ok(stream)
     }
 
-    pub async fn watch_payload(&self, user_id: i64) -> serde_json::Value {
+    pub fn watch_payload(&self, user_id: i64) -> serde_json::Value {
         let channel = self.channel.read();
         let login = channel.login.clone();
         let channel_id = channel.id;
@@ -131,13 +146,15 @@ impl Stream {
                 "logged_in": true,
                 "minutes_logged": 1,
                 "muted": false,
-                "user_id": user_id.to_string(),
+                // Python sends the raw int, not a string
+                // (reference_app/channel.py:60).
+                "user_id": user_id,
             }
         }])
     }
 
-    pub async fn spade_payload(&self, user_id: i64) -> Result<serde_json::Value> {
-        let payload = self.watch_payload(user_id).await;
+    pub fn spade_payload(&self, user_id: i64) -> Result<serde_json::Value> {
+        let payload = self.watch_payload(user_id);
         let json_str = json_minify(&payload);
         let encoded = general_purpose::STANDARD.encode(json_str.as_bytes());
         
@@ -146,25 +163,28 @@ impl Stream {
         }))
     }
 
-    pub async fn gql_payload(&self, user_id: i64) -> Result<GQLPersistedQuery> {
-        let payload = self.watch_payload(user_id).await;
+    /// Build the SendEvents payload sent to advance drop progress.
+    ///
+    /// Mirrors Python's `Stream.gql_payload` (reference_app/channel.py:75-85):
+    /// a raw mutation string carrying the gzip+base64 encoded minute-watched
+    /// event list, not a persisted query.
+    pub fn gql_payload(&self, user_id: i64) -> Result<GQLQuery> {
+        let payload = self.watch_payload(user_id);
         let json_str = json_minify(&payload);
-        
+
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         std::io::Write::write_all(&mut encoder, json_str.as_bytes())?;
         let compressed = encoder.finish()?;
-        
+
         let encoded = general_purpose::STANDARD.encode(&compressed);
 
-        // SendSpadeEvents uses a raw GQL query string, not a persisted query
-        Ok(GQLPersistedQuery::new(
-            "SendEvents",
-            "" // No sha256 hash for raw queries
-        ).with_variables(serde_json::json!({
-            "input": {
-                "events": [encoded]
-            }
-        })))
+        // NOTE: this mutation string is verbatim from Python
+        // (reference_app/channel.py:78-81), including its newlines and spacing.
+        Ok(GQLQuery::new(
+            "\n mutation SendEvents($input: SendSpadeEventsInput!) \
+             {\n sendSpadeEvents(input: $input) {\n statusCode\n}\n}\n",
+            &encoded,
+        ))
     }
 
     pub async fn get_stream_url(&mut self) -> Result<Option<String>> {
@@ -172,28 +192,32 @@ impl Stream {
             return Ok(Some(url.clone()));
         }
 
+        let url = Self::resolve_stream_url(&self.channel).await?;
+        self.stream_url = url.clone();
+        Ok(url)
+    }
+
+    async fn resolve_stream_url(channel: &Arc<RwLock<Channel>>) -> Result<Option<String>> {
         // Get playback access token from GQL
         let queries = gql_queries();
         let persisted = queries.get("PlaybackAccessToken")
             .ok_or_else(|| anyhow::anyhow!("PlaybackAccessToken query not found"))?;
         
-        let login = self.channel.read().login.clone();
-        
-        let op = crate::core::twitch::GQLOperation::new(
-            &persisted.operation_name,
-            "" // For persisted queries, the query field is empty
-        )
-        .with_query_hash(&persisted.sha256)
-        .with_variables(serde_json::json!({
-            "login": login,
-            "isVod": false,
-            "vodID": ""
-        }));
+        let (login, twitch) = {
+            let channel = channel.read();
+            (channel.login.clone(), Arc::clone(&channel.twitch))
+        };
 
-        let twitch = Arc::clone(&self.channel.read().twitch);
-        let mut twitch = twitch.lock().await;
-        let response = twitch.gql_request(vec![op]).await?;
-        drop(twitch);
+        // NOTE: go through `from_persisted` rather than building the operation
+        // by hand. Python passes only `{"login": ...}` to `with_variables`
+        // (reference_app/channel.py:123), which deep-merges into the template's
+        // base variables (`isLive`, `platform`, `playerType`, ...) — see
+        // reference_app/constants.py:391-398. Constructing `GQLOperation`
+        // directly would replace those and drop them from the request.
+        let op = crate::core::twitch::GQLOperation::from_persisted(persisted)
+            .with_variables(serde_json::json!({"login": login}));
+
+        let response = TwitchClient::shared_gql_request(&twitch, vec![op]).await?;
         let token_data = response
             .get("data")
             .and_then(|d| d.get("streamPlaybackAccessToken"))
@@ -209,18 +233,14 @@ impl Stream {
         );
 
         // Make a raw HTTP request to get the m3u8 response
-        let twitch = Arc::clone(&self.channel.read().twitch);
-        let mut twitch = twitch.lock().await;
-        let session = twitch.get_session().await?;
-        let qualities_response = session
-            .get(&url)
-            .send()
-            .await?;
-        drop(twitch);
-
+        let session = twitch.lock().await.get_session().await?.clone();
+        let qualities_response = session.get(&url).send().await?;
         let available_qualities = qualities_response.text().await?;
 
-        // Try to parse as JSON
+        // Try to parse as JSON. A successful decode means the response was an
+        // error object rather than an m3u8 playlist, so bail out either way —
+        // see reference_app/channel.py:139-152, where the `else` branch
+        // `return None`s whether or not an "error" key is present.
         match serde_json::from_str::<serde_json::Value>(&available_qualities) {
             Ok(json) => {
                 let json = if json.is_array() {
@@ -231,12 +251,12 @@ impl Stream {
 
                 if let Some(error) = json.get("error").and_then(|v| v.as_str()) {
                     warn!("Stream URL get error: {}", error);
-                    self.channel.write().set_offline();
-                    return Ok(None);
+                    channel.write().set_offline();
                 }
+                return Ok(None);
             }
             Err(_) => {
-                // Not JSON, continue with the response
+                // Not JSON: this is the expected path, continue with the response
             }
         }
 
@@ -247,7 +267,6 @@ impl Stream {
             .last()
             .map(|s| s.to_string());
 
-        self.stream_url = url.clone();
         Ok(url)
     }
 }
@@ -377,6 +396,41 @@ impl Channel {
         self.stream = None;
     }
 
+    /// Detach the pending "stream is coming online" task.
+    /// Mirrors the cancel in Python's `remove` (reference_app/channel.py:296-300).
+    pub fn cancel_pending_stream_up(&mut self) {
+        if let Some(handle) = self.pending_stream_up.take() {
+            handle.abort();
+        }
+    }
+
+    /// Set the channel offline and fire `on_channel_update`, mirroring Python's
+    /// `set_offline` (reference_app/channel.py:412-430).
+    ///
+    /// The client Arc is passed in rather than read from `self.twitch` so the
+    /// caller can drop the channel lock before we take the (heavier) client lock.
+    pub async fn set_offline_with_client(
+        &mut self,
+        twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>,
+    ) {
+        self.cancel_pending_stream_up();
+
+        let old_stream = self.stream.take();
+        let Some(old_stream) = old_stream else {
+            return;
+        };
+
+        // `on_channel_update` acquires the client lock in short scopes itself,
+        // so we must not hold the lock here (non-reentrant mutex deadlock).
+        crate::core::twitch::TwitchClient::on_channel_update(
+            twitch,
+            self,
+            Some(old_stream),
+            None,
+        )
+        .await;
+    }
+
     pub fn set_online(&mut self, stream: Stream) {
         if let Some(handle) = self.pending_stream_up.take() {
             handle.abort();
@@ -392,37 +446,288 @@ impl Channel {
         }
     }
 
-    /// Spawn a delayed task to verify the stream is actually online after ONLINE_DELAY_SECONDS.
-    /// Mirrors Python's check_online at reference_app/channel.py:395-410.
-    pub fn check_online(&mut self) {
+    /// Spawn a delayed task to verify the stream is actually online after
+    /// ONLINE_DELAY_SECONDS. Mirrors Python's check_online
+    /// (reference_app/channel.py:405-410).
+    ///
+    /// The task must operate on the *same* `Arc` that lives in
+    /// `TwitchClient::channels`, otherwise the delayed `update_stream` writes
+    /// into a throwaway clone and the map never sees the result.
+    pub fn check_online(&mut self, twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>) {
         if self.pending_stream_up.is_some() {
             return;
         }
-        
-        let channel_arc = Arc::new(tokio::sync::Mutex::new(Channel {
-            twitch: Arc::clone(&self.twitch),
-            id: self.id,
-            login: self.login.clone(),
-            display_name: self.display_name.clone(),
-            spade_url: self.spade_url.clone(),
-            stream: self.stream.clone(),
-            pending_stream_up: None,
-            acl_based: self.acl_based,
-        }));
-        
+
+        let twitch = Arc::clone(twitch);
+        let channel_id = self.id;
+
         let handle = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(crate::constants::ONLINE_DELAY_SECONDS)).await;
-            
-            let mut channel = channel_arc.lock().await;
-            channel.pending_stream_up = None;
-            
-            // Call update_stream to verify the stream is actually online
-            // Note: In Python, this is an async method that fetches stream data via GQL.
-            // For now, we just log that the delay has elapsed.
-            debug!("ONLINE_DELAY elapsed for channel {}", channel.login);
+
+            let Some(channel_arc) = twitch.lock().await.channels.get(&channel_id).cloned() else {
+                debug!("Channel {} removed before ONLINE_DELAY elapsed", channel_id);
+                return;
+            };
+
+            let mut snapshot = channel_arc.lock().await.clone_shallow();
+            let result = snapshot.get_stream(&twitch).await;
+            let (channel, before) = {
+                let mut channel = channel_arc.lock().await;
+                if channel.pending_stream_up.take().is_none() {
+                    return;
+                }
+                let stream = match result {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        warn!("Failed to update stream for {}: {}", channel.login, e);
+                        return;
+                    }
+                };
+                let before = channel.stream.take();
+                channel.display_name = snapshot.display_name;
+                channel.stream = stream.map(|s| Arc::new(RwLock::new(s)));
+                (channel.clone(), before)
+            };
+            TwitchClient::on_channel_update(&twitch, &channel, before, channel.stream.clone()).await;
         });
-        
+
         self.pending_stream_up = Some(handle);
+    }
+
+    /// Simulate watching the stream by requesting its playlist and chunk list.
+    ///
+    /// Mirrors Python's `Channel.send_watch` (reference_app/channel.py:432-483).
+    /// This is the mechanism that actually advances drops: Twitch counts the
+    /// playlist/chunk requests as viewer activity, which is why the watch loop
+    /// repeats every `WATCH_INTERVAL_SECONDS`.
+    ///
+    /// Returns `false` on any failure path, matching Python's `bool` return:
+    /// no stream, no resolvable URL, a playlist status >= 400, a playlist body
+    /// that parses as JSON (an error object), or a chunk HEAD that isn't 200.
+    pub async fn send_watch(&mut self) -> bool {
+        // Python returns False when there is no stream object at all.
+        let Some(stream_arc) = self.stream.clone() else {
+            return false;
+        };
+
+        let (cached, channel) = {
+            let stream = stream_arc.read();
+            (stream.stream_url.clone(), Arc::clone(&stream.channel))
+        };
+        let stream_url = match cached {
+            Some(url) => url,
+            None => match Stream::resolve_stream_url(&channel).await {
+                Ok(Some(url)) => {
+                    stream_arc.write().stream_url = Some(url.clone());
+                    url
+                }
+                Ok(None) => return false,
+                Err(e) => {
+                    debug!("Failed to get stream URL for {}: {}", self.login, e);
+                    return false;
+                }
+            },
+        };
+
+        let session = match self.twitch.lock().await.get_session().await {
+            Ok(session) => session.clone(),
+            Err(e) => {
+                debug!("Failed to get session for {}: {}", self.login, e);
+                return false;
+            }
+        };
+        let available_chunks = {
+            let response = match session
+                .get(&stream_url)
+                .header(reqwest::header::CONNECTION, "close")
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    debug!("Failed to fetch playlist for {}: {}", self.login, e);
+                    return false;
+                }
+            };
+            // A status >= 400 here means the stream went offline: asking for a
+            // chunk list of a dead stream returns a 404.
+            if response.status().as_u16() >= 400 {
+                debug!(
+                    "Playlist for {} returned {}, stream likely offline",
+                    self.login,
+                    response.status()
+                );
+                return false;
+            }
+            match response.text().await {
+                Ok(text) => text,
+                Err(e) => {
+                    debug!("Failed to read playlist for {}: {}", self.login, e);
+                    return false;
+                }
+            }
+        };
+
+        // The response may contain some invalid JSON with duplicate double quotes
+        // in the value strings: remove the "url" key entirely to get rid of them.
+        // If no JSON can be found within the response, this is a no-op.
+        let available_chunks = remove_url_keys(&available_chunks);
+
+        // Try to decode the suspected JSON.
+        match serde_json::from_str::<serde_json::Value>(&available_chunks) {
+            Ok(decoded) => {
+                // JSON was decoded: this is the failure path.
+                let decoded = match decoded.as_array() {
+                    Some(list) => match list.first() {
+                        Some(first) => first.clone(),
+                        None => decoded,
+                    },
+                    None => decoded,
+                };
+                if let Some(err) = decoded.get("error").and_then(|v| v.as_str()) {
+                    error!("Send watch error: \"{}\"", err);
+                }
+                return false;
+            }
+            Err(_) => {
+                // No JSON: this is the expected path, continue with the below.
+            }
+        }
+
+        // The list contains roughly 15 chunks of the stream at ~2s intervals. A
+        // HEAD request is enough to advance the drops without downloading the
+        // actual stream data.
+        let chunks: Vec<&str> = available_chunks
+            .trim()
+            .split('\n')
+            .filter(|chunk| chunk.starts_with("http"))
+            .collect();
+
+        for chunk_url in chunks {
+            let response = match session.head(chunk_url).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    debug!("Chunk HEAD failed for {}: {}", self.login, e);
+                    return false;
+                }
+            };
+            if response.status() != reqwest::StatusCode::OK {
+                debug!(
+                    "Chunk HEAD for {} returned {}",
+                    self.login,
+                    response.status()
+                );
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// Fetch the channel's current stream from GQL.
+    /// Mirrors Python's get_stream (reference_app/channel.py:349-378).
+    ///
+    /// Returns `Ok(None)` when the channel has no live stream.
+    ///
+    /// The client Arc is a parameter so callers can drop the channel lock first;
+    /// `gql_request` takes `&mut self` on the client.
+    pub async fn get_stream(
+        &mut self,
+        twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>,
+    ) -> Result<Option<Stream>> {
+        let available_drops_check = twitch.lock().await.settings.read().available_drops_check();
+
+        let response = TwitchClient::shared_gql_request(twitch, vec![self.stream_gql()])
+            .await
+            .map_err(|e| anyhow::anyhow!("Channel: {}: {}", self.login, e))?;
+
+        let channel_data = response
+            .pointer("/data/user")
+            .filter(|v| !v.is_null());
+        let Some(channel_data) = channel_data else {
+            return Ok(None);
+        };
+
+        if self.display_name.is_none() {
+            if let Some(name) = channel_data.get("displayName").and_then(|v| v.as_str()) {
+                self.display_name = Some(name.to_string());
+            }
+        }
+
+        if channel_data.get("stream").is_none_or(serde_json::Value::is_null) {
+            return Ok(None);
+        }
+
+        let mut stream = Stream::from_get_stream(
+            Arc::new(RwLock::new(self.clone_shallow())),
+            channel_data,
+            available_drops_check,
+        )?;
+
+        if !stream.drops_enabled {
+            match self.fetch_available_drops(twitch).await {
+                Ok(campaigns) => {
+                    stream.drops_enabled = self.check_drops_enabled(twitch, &campaigns);
+                }
+                Err(e) => {
+                    debug!("AvailableDrops GQL call failed for channel {}: {}", self.login, e);
+                }
+            }
+        }
+
+        Ok(Some(stream))
+    }
+
+    /// Fetch the viewer drop campaigns that apply to this channel.
+    /// Mirrors the AvailableDrops lookup in Python's get_stream
+    /// (reference_app/channel.py:364-370).
+    async fn fetch_available_drops(
+        &self,
+        twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>,
+    ) -> Result<Vec<serde_json::Value>> {
+        let query = gql_queries()["AvailableDrops"]
+            .clone()
+            .with_variables(serde_json::json!({
+                "channelID": self.id.to_string()
+            }));
+
+        let op = GQLOperation::from_persisted(&query);
+        let response = TwitchClient::shared_gql_request(twitch, vec![op]).await?;
+
+        Ok(response
+            .pointer("/data/channel/viewerDropCampaigns")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Fetch the current stream and update game, title and viewers.
+    /// Mirrors Python's update_stream (reference_app/channel.py:380-387).
+    ///
+    /// Returns `true` when the channel is online afterwards.
+    pub async fn update_stream(
+        &mut self,
+        twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>,
+    ) -> Result<bool> {
+        let old_stream = self.stream.take();
+        self.stream = self
+            .get_stream(twitch)
+            .await?
+            .map(|s| Arc::new(RwLock::new(s)));
+
+        // `on_channel_update` is an associated function that acquires the client
+        // lock in short scopes itself, so we must NOT hold the lock here: a held
+        // guard would still be alive when `watch` re-locked the client, and
+        // `tokio::sync::Mutex` is not reentrant (self-deadlock).
+        crate::core::twitch::TwitchClient::on_channel_update(
+            twitch,
+            self,
+            old_stream,
+            self.stream.clone(),
+        )
+        .await;
+
+        Ok(self.stream.is_some())
     }
 
     pub fn stream_gql(&self) -> crate::core::twitch::GQLOperation {
@@ -434,27 +739,24 @@ impl Channel {
             }))
     }
 
-    pub fn external_update(&mut self, channel_data: &serde_json::Value, available_drops: &[serde_json::Value]) {
+    pub fn external_update(
+        &mut self,
+        twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>,
+        channel_data: &serde_json::Value,
+        available_drops: &[serde_json::Value],
+    ) {
         if channel_data.get("stream").is_none() {
             self.stream = None;
             return;
         }
-        
-        let channel_arc = Arc::new(RwLock::new(Channel {
-            twitch: Arc::clone(&self.twitch),
-            id: self.id,
-            login: self.login.clone(),
-            display_name: self.display_name.clone(),
-            spade_url: self.spade_url.clone(),
-            stream: None,
-            pending_stream_up: self.pending_stream_up.take(),
-            acl_based: self.acl_based,
-        }));
-        
-        match Stream::from_get_stream(Arc::clone(&channel_arc), channel_data) {
+
+        let channel_arc = Arc::new(RwLock::new(self.clone_shallow()));
+        let available_drops_check = twitch.try_lock().map(|s| s.settings.read().available_drops_check()).unwrap_or(false);
+
+        match Stream::from_get_stream(Arc::clone(&channel_arc), channel_data, available_drops_check) {
             Ok(mut stream) => {
                 if !stream.drops_enabled {
-                    stream.drops_enabled = Self::check_drops_enabled(self, available_drops);
+                    stream.drops_enabled = self.check_drops_enabled(twitch, available_drops);
                 }
                 self.stream = Some(Arc::new(RwLock::new(stream)));
             }
@@ -464,21 +766,45 @@ impl Channel {
         }
     }
 
+    /// Build an identical copy for handing to a `Stream`, which needs an
+    /// `Arc<RwLock<Channel>>` of its own (Python reaches the live object via
+    /// `self._twitch`). Only the identity fields matter to `Stream`.
+    fn clone_shallow(&self) -> Channel {
+        Channel {
+            twitch: Arc::clone(&self.twitch),
+            id: self.id,
+            login: self.login.clone(),
+            display_name: self.display_name.clone(),
+            spade_url: self.spade_url.clone(),
+            stream: None,
+            pending_stream_up: None,
+            acl_based: self.acl_based,
+        }
+    }
+
+    /// Check whether any campaign in `available_drops` can earn on this channel.
+    /// Mirrors Python's _check_drops_enabled (reference_app/channel.py:326-333)
+    /// with `ignore_channel_status=True`.
     fn check_drops_enabled(
-        channel: &Channel,
+        &self,
+        twitch: &Arc<tokio::sync::Mutex<crate::core::twitch::TwitchClient>>,
         available_drops: &[serde_json::Value],
     ) -> bool {
-        // Python: channel.py:326-333
-        // Check if any campaign can earn for this channel (ignore_channel_status=True)
-        // Note: We can't await here, so we'll use a blocking approach
-        // This is called from bulk_check_online which already has the lock
+        let Ok(client) = twitch.try_lock() else {
+            warn!(
+                "Could not check drops for {} while the client lock was held",
+                self.login
+            );
+            return false;
+        };
         available_drops.iter().any(|drop_data| {
-            if let Some(campaign_id) = drop_data.get("id").and_then(|v| v.as_str()) {
-                if let Some(campaign) = channel.twitch.blocking_lock().campaigns.get(campaign_id) {
-                    return campaign.can_earn_channel(channel, true);
-                }
-            }
-            false
+            let Some(campaign_id) = drop_data.get("id").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            client
+                .campaigns
+                .get(campaign_id)
+                .is_some_and(|campaign| campaign.can_earn_channel(self, true))
         })
     }
     
@@ -572,4 +898,19 @@ impl Clone for Channel {
             acl_based: self.acl_based,
         }
     }
+}
+/// Strip the `"url"` keys from a chunk-list response so it can be decoded as
+/// JSON. Mirrors Python's `re.sub(r'"url": ?".+}",', '', available_chunks)`
+/// (reference_app/channel.py:453).
+///
+/// The pattern is transcribed as-is, including its greedy `.+}`: Python scans
+/// greedily, so a response carrying several `"url"` entries on one line has them
+/// removed as a single span. That greedy behaviour is not a bug to fix here —
+/// matching Python is the goal.
+pub fn remove_url_keys(input: &str) -> String {
+    static URL_KEY_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = URL_KEY_RE.get_or_init(|| {
+        regex::Regex::new(r#""url": ?".+}","#).expect("valid regex literal")
+    });
+    re.replace_all(input, "").into_owned()
 }

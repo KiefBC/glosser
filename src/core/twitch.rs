@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use parking_lot::RwLock;
 use reqwest::{Client, cookie::Jar, StatusCode};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -9,7 +9,9 @@ use tokio::sync::Notify;
 use tracing::{debug, error, info, warn};
 
 use crate::constants::{ClientInfo, client_type, GQLPersistedQuery, State, gql_queries};
-use crate::core::channel::Channel;
+use crate::core::channel::{Channel, DropProgress};
+use crate::core::inventory::DropsCampaign;
+use crate::core::websocket::WebsocketTopic;
 use crate::errors::MinerError;
 use crate::utils::{ExponentialBackoff, RateLimiter};
 
@@ -211,8 +213,6 @@ impl AuthState {
         )
         .await
         .context("Timed out waiting for browser login (5 minutes)")??;
-
-        info!("Received token: {}...", &token.chars().take(20).collect::<String>());
 
         // Save to cookie file
         let cookie_storage = crate::core::cookies::CookieStorage::new(twitch.cookies_path.clone());
@@ -481,15 +481,45 @@ impl GQLOperation {
     }
 
     pub fn with_variables(mut self, variables: serde_json::Value) -> Self {
-        self.variables = Some(variables);
+        match &mut self.variables {
+            Some(base) => crate::constants::deep_merge_vars_pub(base, &variables),
+            None => self.variables = Some(variables),
+        }
         self
+    }
+
+    /// Build an operation from a persisted-query template.
+    /// Mirrors Python's GQLPersistedQuery.with_variables (a deep merge).
+    pub fn from_persisted(query: &crate::constants::GQLPersistedQuery) -> Self {
+        let mut op = Self::new(&query.operation_name, "").with_query_hash(&query.sha256);
+        if let Some(variables) = &query.variables {
+            op = op.with_variables(variables.clone());
+        }
+        op
+    }
+
+    /// Build an operation from a raw query, mirroring Python's `GQLQuery`
+    /// (reference_app/constants.py:269-280).
+    ///
+    /// The operation name is left empty because Twitch infers it from the
+    /// inline `query` text; no `extensions` block is emitted, since a raw
+    /// query has no persisted hash.
+    pub fn from_gql_query(query: &crate::constants::GQLQuery) -> Self {
+        Self::new("", &query.query).with_variables(query.variables.clone())
     }
 
     pub fn to_json(&self) -> serde_json::Value {
         let mut obj = serde_json::json!({
             "operationName": self.operation_name,
-            "query": self.query,
         });
+
+        // Python's GQLQuery/GQLPersistedQuery are plain dicts
+        // (JsonType = Dict[str, Any], reference_app/constants.py:111), so a
+        // persisted query serializes without a "query" key and a raw query
+        // without an "operationName". Only emit what is actually populated.
+        if !self.query.is_empty() {
+            obj["query"] = serde_json::Value::String(self.query.clone());
+        }
 
         if let Some(ref vars) = self.variables {
             obj["variables"] = vars.clone();
@@ -503,6 +533,69 @@ impl GQLOperation {
     }
 }
 
+/// Headless stand-in for the GUI's `CampaignProgress` countdown timer.
+///
+/// Python's `CampaignProgress` runs `_timer_loop`, counting `_seconds` down from
+/// 60 one per second while a drop is actively mining, and exposes
+/// `minute_almost_done()` = `_timer_task is None || _seconds <= ALMOST_DONE_SECONDS`
+/// (reference_app/gui.py:735-760). The CLI has no GUI event loop, so this type
+/// reproduces the same gating from a monotonic deadline: `minute_almost_done`
+/// returns true once the current mining minute is within `ALMOST_DONE_SECONDS`
+/// of rolling over, or immediately when no drop is mining (mirroring the
+/// `_timer_task is None` branch).
+#[derive(Debug)]
+pub struct WatchTimer {
+    /// Monotonic instant at which the current mining minute rolls over. `None`
+    /// when no drop is mining (the Python `_timer_task is None` state).
+    minute_deadline: Option<std::time::Instant>,
+}
+
+impl WatchTimer {
+    pub fn new() -> Self {
+        Self { minute_deadline: None }
+    }
+
+    /// Begin a one-minute countdown, mirroring Python's `start_timer`
+    /// (reference_app/gui.py:743-751). Like Python's `if self._timer_task is
+    /// None` guard, this is idempotent: an already-running countdown is left
+    /// untouched so the minute keeps counting down across watch-loop
+    /// iterations instead of being reset on every iteration. Only re-arms once
+    /// the current deadline has rolled over (or after `stop_minute`).
+    pub fn start_minute(&mut self) {
+        if self.minute_almost_done() {
+            self.minute_deadline = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Stop counting down, mirroring Python's `stop_timer` / the
+    /// `_timer_task = None` state. After this, `minute_almost_done` is always
+    /// true.
+    pub fn stop_minute(&mut self) {
+        self.minute_deadline = None;
+    }
+
+    /// Seconds remaining within the current mining minute, or `None` when no
+    /// drop is mining (the `_timer_task is None` state).
+    pub fn seconds_remaining(&self) -> Option<u64> {
+        let deadline = self.minute_deadline?;
+        let elapsed = deadline.elapsed().as_secs();
+        // The minute is 60s long; clamp at 0 once it has rolled over.
+        Some(60u64.saturating_sub(elapsed))
+    }
+
+    /// Faithful port of Python's `CampaignProgress.minute_almost_done`
+    /// (reference_app/gui.py:758-760): true when no drop is mining (the
+    /// `_timer_task is None` branch) or when the current minute is within
+    /// `ALMOST_DONE_SECONDS` of rolling over.
+    pub fn minute_almost_done(&self) -> bool {
+        match self.seconds_remaining() {
+            // No active timer: Python returns true via `_timer_task is None`.
+            None => true,
+            Some(remaining) => remaining <= crate::constants::ALMOST_DONE_SECONDS,
+        }
+    }
+}
+
 /// Main Twitch client
 pub struct TwitchClient {
     pub state: Arc<RwLock<State>>,
@@ -513,6 +606,9 @@ pub struct TwitchClient {
     pub gql_limiter: Arc<RateLimiter>,
     pub gql_queries: HashMap<&'static str, GQLPersistedQuery>,
     pub cookies_path: PathBuf,
+    /// GQL endpoint URL. Defaults to Twitch's production endpoint; tests
+    /// override it to point at a local mock server.
+    pub gql_endpoint: String,
     pub wanted_games: Vec<crate::utils::Game>,
     pub inventory: Vec<crate::core::inventory::DropsCampaign>,
     pub full_cleanup: bool,
@@ -526,22 +622,52 @@ pub struct TwitchClient {
     pub mnt_task: Option<tokio::task::JoinHandle<()>>,
     pub websocket: Arc<tokio::sync::Mutex<crate::core::websocket::WebsocketPool>>,
     pub self_arc: Arc<tokio::sync::RwLock<Option<Arc<tokio::sync::Mutex<TwitchClient>>>>>,
-    pub drop_progress: Arc<RwLock<HashMap<String, crate::core::channel::DropProgress>>>,
+    pub drop_progress: Arc<RwLock<HashMap<String, DropProgress>>>,
+    pending_claims: Arc<parking_lot::Mutex<HashSet<String>>>,
+    attempted_instances: HashSet<String>,
+    progress_revision: u64,
     pub cookie_store: Arc<crate::core::cookies::TrackingCookieStore>,
     pub settings: Arc<RwLock<crate::settings::Settings>>,
+    /// Headless stand-in for the GUI's `CampaignProgress` countdown timer.
+    /// Tracks seconds remaining within the current mining minute so the watch
+    /// loop can reproduce Python's `minute_almost_done()` gating
+    /// (reference_app/gui.py:758-760) without a GUI event loop.
+    pub watch_timer: Arc<RwLock<WatchTimer>>,
+}
+
+struct PendingClaim {
+    pending: Arc<parking_lot::Mutex<HashSet<String>>>,
+    drop_id: String,
+    instance: String,
+    campaign_id: String,
+}
+
+impl Drop for PendingClaim {
+    fn drop(&mut self) {
+        self.pending.lock().remove(&self.drop_id);
+    }
+}
+
+enum ProgressUpdate {
+    Ignored,
+    Recorded,
+    Completed,
 }
 
 impl TwitchClient {
     pub fn new(cookies_path: PathBuf, settings: crate::settings::Settings) -> Self {
+        let auth_state = Arc::new(RwLock::new(AuthState::new()));
+        let websocket = crate::core::websocket::WebsocketPool::with_auth(Arc::clone(&auth_state));
         Self {
             state: Arc::new(RwLock::new(State::Idle)),
             state_change: Arc::new(Notify::new()),
             client_type: client_type::android_app(),
             session: None,
-            auth_state: Arc::new(RwLock::new(AuthState::new())),
+            auth_state,
             gql_limiter: Arc::new(RateLimiter::new(5, 1)),
             gql_queries: gql_queries(),
             cookies_path,
+            gql_endpoint: "https://gql.twitch.tv/gql".to_string(),
             wanted_games: Vec::new(),
             full_cleanup: false,
             inventory: Vec::new(),
@@ -553,13 +679,15 @@ impl TwitchClient {
             watching_task: None,
             watching_restart: Arc::new(Notify::new()),
             mnt_task: None,
-            websocket: Arc::new(tokio::sync::Mutex::new(
-                crate::core::websocket::WebsocketPool::new(),
-            )),
+            websocket: Arc::new(tokio::sync::Mutex::new(websocket)),
             self_arc: Arc::new(tokio::sync::RwLock::new(None)),
             drop_progress: Arc::new(RwLock::new(HashMap::new())),
+            pending_claims: Arc::default(),
+            attempted_instances: HashSet::new(),
+            progress_revision: 0,
             cookie_store: Arc::new(crate::core::cookies::TrackingCookieStore::new()),
             settings: Arc::new(RwLock::new(settings)),
+            watch_timer: Arc::new(RwLock::new(WatchTimer::new())),
         }
     }
 
@@ -659,6 +787,16 @@ impl TwitchClient {
         body: Option<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let session = self.get_session().await?;
+        Self::request_with_session(session, method, url, headers, body).await
+    }
+
+    async fn request_with_session(
+        session: &Client,
+        method: reqwest::Method,
+        url: &str,
+        headers: Vec<(String, String)>,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
         let mut backoff = ExponentialBackoff::new(2.0, 0.2, 0.5, 180.0);
         let max_attempts = 10;
 
@@ -709,180 +847,142 @@ impl TwitchClient {
 
     /// Make a GQL request
     pub async fn gql_request(&mut self, ops: Vec<GQLOperation>) -> Result<serde_json::Value> {
-        let auth_state = self.auth_state.read().clone();
-        let headers = auth_state.headers(&self.client_type, &self.client_type.user_agent, true);
-
-        // Convert operations to JSON
-        let ops_json: Vec<serde_json::Value> = ops.iter().map(|op| op.to_json()).collect();
-
-        // Rate limiting - clone the Arc to avoid holding a borrow on self
-        let limiter = Arc::clone(&self.gql_limiter);
-        let _guard = limiter.acquire().await;
-
-        let mut backoff = ExponentialBackoff::new(2.0, 0.2, 0.5, 60.0);
-        let max_attempts = 8;
-        let mut single_retry = true;
-        let mut delay = 1.0;
-
-        for _attempt in 0..max_attempts {
-            match self
-                .request(
-                    reqwest::Method::POST,
-                    "https://gql.twitch.tv/gql",
-                    headers.clone(),
-                    Some(serde_json::Value::Array(ops_json.clone())),
-                )
-                .await
-            {
-                Ok(mut response_json) => {
-                    // Handle GQL errors
-                    let mut force_retry = false;
-
-                    // Check for errors first. Batch responses are arrays, so
-                    // errors may live on individual elements rather than the top
-                    // level. Inspect the first element when the body is an array.
-                    let error_source = if response_json.is_array() {
-                        response_json.get(0).cloned().unwrap_or(serde_json::Value::Null)
-                    } else {
-                        response_json.clone()
-                    };
-                    let errors = error_source.get("errors").and_then(|v| v.as_array()).cloned();
-                    
-                    if let Some(errors_array) = errors {
-                        for error_dict in errors_array {
-                            if let Some(message) = error_dict.get("message").and_then(|v| v.as_str()) {
-                                if single_retry
-                                    && (message == "service error" || message == "PersistedQueryNotFound")
-                                {
-                                    error!("Retrying {} for operation", message);
-                                    single_retry = false;
-                                    if delay < 5.0 {
-                                        delay = 5.0;
-                                    }
-                                    force_retry = true;
-                                    break;
-                                } else if message == "server error" {
-                                    // Nullify the key the error path points to
-                                    if let Some(_data) = response_json.get_mut("data") {
-                                        if let Some(path) = error_dict.get("path").and_then(|v| v.as_array()) {
-                                            // Simplified - just log for now
-                                            debug!("Server error at path: {:?}", path);
-                                        }
-                                    }
-                                    break;
-                                } else if message == "service timeout"
-                                    || message == "request cancelled"
-                                    || message == "service unavailable"
-                                    || message == "context deadline exceeded"
-                                {
-                                    force_retry = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if !force_retry {
-                        // Twitch batch endpoints always return an array, even for a
-                        // single operation. Unwrap single-element arrays so callers
-                        // can treat the response as a plain GQL object.
-                        if let Some(arr) = response_json.as_array() {
-                            if arr.len() == 1 {
-                                return Ok(arr[0].clone());
-                            }
-                        }
-                        return Ok(response_json);
-                    }
-                }
-                Err(e) => {
-                    error!("GQL request failed: {}", e);
-                    if delay >= 60.0 {
-                        return Err(e);
-                    }
-                }
-            }
-
-            tokio::time::sleep(Duration::from_secs_f64(delay)).await;
-            delay = backoff.next_delay();
-        }
-
-        Err(MinerError::GQL("Retry loop exhausted".to_string()).into())
+        self.gql_transport().await?.send(ops).await
     }
 
-    /// Fetch detailed data for a chunk of campaigns
+    pub(super) async fn shared_gql_request(
+        twitch: &Arc<tokio::sync::Mutex<Self>>,
+        ops: Vec<GQLOperation>,
+    ) -> Result<serde_json::Value> {
+        let transport = twitch.lock().await.gql_transport().await?;
+        transport.send(ops).await
+    }
+
+    async fn gql_transport(&mut self) -> Result<GqlTransport> {
+        Ok(GqlTransport {
+            session: self.get_session().await?.clone(),
+            headers: self.auth_state.read().headers(
+                &self.client_type,
+                &self.client_type.user_agent,
+                true,
+            ),
+            limiter: Arc::clone(&self.gql_limiter),
+            endpoint: self.gql_endpoint.clone(),
+        })
+    }
+}
+
+struct GqlTransport {
+    session: Client,
+    headers: Vec<(String, String)>,
+    limiter: Arc<RateLimiter>,
+    endpoint: String,
+}
+
+mod gql;
+
+impl TwitchClient {
     pub async fn fetch_campaigns(
         &mut self,
         campaigns_chunk: Vec<(String, serde_json::Value)>,
     ) -> Result<HashMap<String, serde_json::Value>> {
-        let campaign_ids: HashMap<String, serde_json::Value> = campaigns_chunk.into_iter().collect();
-        let auth_state = self.get_auth().await?;
-        
-        let operations: Vec<GQLOperation> = campaign_ids
-            .keys()
-            .map(|cid| {
-                let persisted = &self.gql_queries["CampaignDetails"];
-                GQLOperation::new(&persisted.operation_name, "")
-                    .with_query_hash(&persisted.sha256)
-                    .with_variables(serde_json::json!({
-                        "channelLogin": auth_state.user_id.unwrap_or(0),
-                        "dropID": cid
-                    }))
-            })
-            .collect();
+        let user_id = self.get_auth().await?.user_id.context("Missing campaign user ID")?;
+        self.gql_transport().await?.fetch_campaigns(user_id, campaigns_chunk).await
+    }
 
-        let response_list = self.gql_request(operations).await?;
-        
-        let mut fetched_data: HashMap<String, serde_json::Value> = HashMap::new();
-        if let Some(data_array) = response_list.as_array() {
-            for response_json in data_array {
-                if let Some(campaign_data) = response_json
-                    .get("data")
-                    .and_then(|d| d.get("user"))
-                    .and_then(|u| u.get("dropCampaign"))
-                {
-                    if let Some(id) = campaign_data.get("id").and_then(|v| v.as_str()) {
-                        fetched_data.insert(id.to_string(), campaign_data.clone());
-                    }
+    pub async fn fetch_inventory(&mut self) -> Result<()> {
+        let user_id = self.auth_state.read().user_id.context("Missing campaign user ID")?;
+        let inventory = self.gql_transport().await?.load_inventory(&self.self_arc().await, user_id).await?;
+        self.commit_inventory(inventory).await
+    }
+
+    pub async fn refresh_inventory(twitch: &Arc<tokio::sync::Mutex<Self>>) -> Result<()> {
+        let progress = |drop: &crate::core::inventory::TimedDrop| {
+            (drop.real_current_minutes, drop.base.is_claimed, drop.base.claim_id.clone())
+        };
+        let (transport, user_id, before) = {
+            let mut client = twitch.lock().await;
+            let user_id = client.auth_state.read().user_id.context("Missing campaign user ID")?;
+            let before: HashMap<_, _> = client.drops.iter()
+                .map(|(id, drop)| (id.clone(), progress(drop)))
+                .collect();
+            (client.gql_transport().await?, user_id, before)
+        };
+        let mut inventory = transport.load_inventory(twitch, user_id).await?;
+        let mut client = twitch.lock().await;
+        for campaign in &mut inventory {
+            for (id, drop) in &mut campaign.timed_drops {
+                let Some(current) = client.drops.get(id) else { continue };
+                let Some(previous) = before.get(id) else { continue };
+                if *previous != progress(current) && !drop.base.is_claimed {
+                    drop.real_current_minutes = current.real_current_minutes.min(drop.required_minutes);
+                    drop.extra_current_minutes = current.extra_current_minutes;
+                    drop.base.is_claimed = current.base.is_claimed;
+                    drop.base.claim_id.clone_from(&current.base.claim_id);
                 }
             }
         }
+        client.commit_inventory(inventory).await
+    }
+}
 
-        // Merge campaign_ids with fetched_data
-        let mut merged = campaign_ids;
-        for (id, data) in fetched_data {
-            merged.insert(id, data);
+impl GqlTransport {
+    async fn fetch_campaigns(
+        &self,
+        user_id: i64,
+        chunk: Vec<(String, serde_json::Value)>,
+    ) -> Result<HashMap<String, serde_json::Value>> {
+        let query = &gql_queries()["CampaignDetails"];
+        let operations = chunk.iter().map(|(id, _)| {
+            GQLOperation::from_persisted(query).with_variables(serde_json::json!({
+                "channelLogin": user_id.to_string(), "dropID": id
+            }))
+        }).collect();
+        let responses = self.send_batch(operations).await;
+        let mut campaigns = HashMap::new();
+        let mut failure = None;
+        for ((id, summary), result) in chunk.into_iter().zip(responses) {
+            match result {
+                Ok(mut response) => {
+                    campaigns.insert(id, summary);
+                    if let Some(details) = response.pointer_mut("/data/user/dropCampaign") {
+                        if let Some(id) = details["id"].as_str() {
+                            Self::merge_campaign(&mut campaigns, id.to_owned(), details.take());
+                        }
+                    }
+                }
+                Err(err) => failure = Some(err),
+            }
         }
-
-        Ok(merged)
+        if campaigns.is_empty() {
+            if let Some(err) = failure {
+                return Err(err);
+            }
+        }
+        Ok(campaigns)
     }
 
-    /// Fetch inventory (campaigns and drops)
-    pub async fn fetch_inventory(&mut self) -> Result<()> {
-        info!("Fetching inventory");
-
-        // Fetch in-progress campaigns (inventory)
-        let inventory_query = &self.gql_queries["Inventory"];
-        let response = self
-            .gql_request(vec![GQLOperation::new(
-                &inventory_query.operation_name,
-                "",
-            )
-            .with_query_hash(&inventory_query.sha256)])
-            .await?;
-
-        info!("Inventory response received");
-
-        let inventory = response
-            .get("data")
-            .and_then(|d| d.get("currentUser"))
-            .and_then(|c| c.get("inventory"));
-
-        if inventory.is_none() {
-            info!("Not authenticated or no inventory data available");
-            return Ok(());
+    fn merge_campaign(
+        campaigns: &mut HashMap<String, serde_json::Value>,
+        id: String,
+        mut details: serde_json::Value,
+    ) {
+        if let Some(primary) = campaigns.get(&id) {
+            crate::constants::deep_merge_vars_pub(&mut details, primary);
         }
+        campaigns.insert(id, details);
+    }
 
-        let inventory = inventory.unwrap();
+    async fn load_inventory(
+        &self,
+        twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
+        user_id: i64,
+    ) -> Result<Vec<DropsCampaign>> {
+        info!("Fetching inventory");
+        let queries = gql_queries();
+        let response = self.send(vec![GQLOperation::from_persisted(&queries["Inventory"])]).await?;
+        let inventory = response.pointer("/data/currentUser/inventory")
+            .filter(|data| data.is_object()).context("Missing inventory data")?;
 
         let ongoing_campaigns = inventory
             .get("dropCampaignsInProgress")
@@ -916,22 +1016,10 @@ impl TwitchClient {
         }
 
         // Fetch available campaigns
-        let campaigns_query = &self.gql_queries["Campaigns"];
-        let response = self
-            .gql_request(vec![GQLOperation::new(
-                &campaigns_query.operation_name,
-                "",
-            )
-            .with_query_hash(&campaigns_query.sha256)])
-            .await?;
-
-        let available_list = response
-            .get("data")
-            .and_then(|d| d.get("currentUser"))
-            .and_then(|c| c.get("dropCampaigns"))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+        let response = self.send(vec![GQLOperation::from_persisted(&queries["Campaigns"])]).await?;
+        let available_list = response.pointer("/data/currentUser/dropCampaigns")
+            .context("Missing campaign dashboard")?;
+        let available_list = available_list.as_array().map(Vec::as_slice).unwrap_or_default();
 
         let applicable_statuses = ["ACTIVE", "UPCOMING"];
         let available_campaigns: HashMap<String, serde_json::Value> = available_list
@@ -952,51 +1040,42 @@ impl TwitchClient {
         let campaigns_vec: Vec<(String, serde_json::Value)> = available_campaigns.into_iter().collect();
         let chunks: Vec<Vec<(String, serde_json::Value)>> = crate::utils::chunk(&campaigns_vec, 20);
 
-        // Process chunks sequentially to avoid borrow issues with tokio::spawn
+        let mut failure = None;
         for chunk in chunks {
-            match self.fetch_campaigns(chunk).await {
+            match self.fetch_campaigns(user_id, chunk).await {
                 Ok(chunk_data) => {
-                    // Merge into inventory_data
                     for (id, data) in chunk_data {
-                        inventory_data.insert(id, data);
+                        Self::merge_campaign(&mut inventory_data, id, data);
                     }
                 }
-                Err(e) => {
-                    debug!("Failed to fetch campaign chunk: {}", e);
-                }
+                Err(err) => failure = Some(err),
             }
         }
 
-        // Filter out invalid campaigns (without game)
-        inventory_data.retain(|_, data| data.get("game").is_some());
+        let inventory: Vec<_> = inventory_data.values().filter_map(|data| {
+            DropsCampaign::new(twitch.clone(), data, claimed_benefits.clone()).ok()
+        }).collect();
+        if inventory.is_empty() {
+            if let Some(err) = failure {
+                return Err(err);
+            }
+        }
+        Ok(inventory)
+    }
+}
 
-        // Create DropsCampaign objects from inventory_data
-        let arc = self.self_arc().await;
-        self.inventory = inventory_data
-            .values()
-            .filter_map(|data| {
-                crate::core::inventory::DropsCampaign::new(
-                    arc.clone(),
-                    data,
-                    claimed_benefits.clone(),
-                )
-                .ok()
-            })
-            .collect();
-
-        // Populate campaigns map (Python: twitch.py:1579)
+impl TwitchClient {
+    async fn commit_inventory(&mut self, inventory: Vec<DropsCampaign>) -> Result<()> {
+        self.inventory = inventory;
+        self.attempted_instances.clear();
         self.campaigns.clear();
-        for campaign in &self.inventory {
-            self.campaigns.insert(campaign.id.clone(), campaign.clone());
-        }
-
-        // Populate drops map (Python: twitch.py:1575)
         self.drops.clear();
-        for campaign in &self.inventory {
-            for (drop_id, drop) in &campaign.timed_drops {
-                self.drops.insert(drop_id.clone(), drop.clone());
-            }
+        for index in 0..self.inventory.len() {
+            self.sync_campaign(index);
         }
+        self.drop_progress
+            .write()
+            .retain(|id, _| self.drops.contains_key(id));
 
         // Populate mnt_triggers with campaign time triggers (Python: twitch.py:1570-1609)
         self.mnt_triggers.clear();
@@ -1045,18 +1124,26 @@ impl TwitchClient {
         Ok(())
     }
 
+    async fn stop_maintenance(task: tokio::task::JoinHandle<()>) {
+        task.abort();
+        if let Err(err) = task.await {
+            if err.is_panic() {
+                std::panic::resume_unwind(err.into_panic());
+            }
+        }
+    }
+
     /// Start the maintenance task (Python: twitch.py:1038-1067)
     async fn start_maintenance_task(&mut self) {
         // Cancel existing task if running
         if let Some(task) = self.mnt_task.take() {
-            task.abort();
+            Self::stop_maintenance(task).await;
         }
 
-        let self_arc = Arc::clone(&self.self_arc().await);
-        
+        let self_arc = self.self_arc().await;
+        let mut triggers = std::mem::take(&mut self.mnt_triggers);
+
         let task = tokio::spawn(async move {
-            let mut client = self_arc.lock().await;
-            
             let now = chrono::Utc::now();
             let next_period = now + chrono::Duration::hours(1);
             
@@ -1069,10 +1156,10 @@ impl TwitchClient {
                 let mut next_trigger = next_period;
                 
                 // Pop triggers that are before the next period
-                while let Some(&trigger) = client.mnt_triggers.front() {
+                while let Some(&trigger) = triggers.front() {
                     let trigger_time = chrono::DateTime::<chrono::Utc>::from(trigger);
                     if trigger_time <= next_trigger {
-                        client.mnt_triggers.pop_front();
+                        triggers.pop_front();
                         next_trigger = trigger_time;
                     } else {
                         break;
@@ -1102,13 +1189,13 @@ impl TwitchClient {
                 
                 if next_trigger != next_period {
                     info!("Maintenance task requests channels cleanup");
-                    client.change_state(State::ChannelsCleanup);
+                    self_arc.lock().await.change_state(State::ChannelsCleanup);
                 }
             }
             
             // This triggers a restart of this task every (up to) 60 minutes
             info!("Maintenance task requests a reload");
-            client.change_state(State::InventoryFetch);
+            self_arc.lock().await.change_state(State::InventoryFetch);
         });
         
         self.mnt_task = Some(task);
@@ -1234,9 +1321,28 @@ impl TwitchClient {
         Ok(directory_channels)
     }
 
-    /// Get live streams for a specific game
     pub async fn get_live_streams(
         &mut self,
+        game: &crate::utils::Game,
+        limit: i64,
+        drops_enabled: bool,
+    ) -> Result<Vec<Arc<tokio::sync::Mutex<Channel>>>> {
+        self.gql_transport().await?.get_live_streams(&self.self_arc().await, game, limit, drops_enabled).await
+    }
+
+    pub async fn bulk_check_online(&mut self, channels: &mut [Arc<tokio::sync::Mutex<Channel>>]) -> Result<()> {
+        if channels.is_empty() {
+            return Ok(());
+        }
+        let check = self.settings.read().available_drops_check();
+        self.gql_transport().await?.bulk_check_online(&self.self_arc().await, channels, check).await
+    }
+}
+
+impl GqlTransport {
+    async fn get_live_streams(
+        &self,
+        twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
         game: &crate::utils::Game,
         limit: i64,
         drops_enabled: bool,
@@ -1276,7 +1382,7 @@ impl TwitchClient {
         .with_query_hash(&directory_query.sha256)
         .with_variables(base_vars);
 
-        let response = self.gql_request(vec![operation]).await?;
+        let response = self.send(vec![operation]).await?;
 
         let mut channels = Vec::new();
         
@@ -1286,7 +1392,7 @@ impl TwitchClient {
                     if let Some(node) = stream.get("node") {
                         if let Some(_broadcaster) = node.get("broadcaster") {
                             match Channel::from_directory(
-                                Arc::clone(&self.self_arc().await),
+                                Arc::clone(twitch),
                                 node,
                                 drops_enabled,
                             ) {
@@ -1306,10 +1412,14 @@ impl TwitchClient {
         Ok(channels)
     }
 
-    /// Bulk check online status for channels
-    pub async fn bulk_check_online(&mut self, channels: &mut [Arc<tokio::sync::Mutex<Channel>>]) -> Result<()> {
-        if channels.is_empty() {
-            return Ok(());
+    async fn bulk_check_online(
+        &self,
+        twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
+        channels: &mut [Arc<tokio::sync::Mutex<Channel>>],
+        available_drops_check: bool,
+    ) -> Result<()> {
+        fn channel_id(data: &serde_json::Value) -> Option<i64> {
+            data["id"].as_i64().or_else(|| data["id"].as_str()?.parse().ok())
         }
 
         // Build GQL operations for each channel. Use an async lock loop rather
@@ -1338,20 +1448,11 @@ impl TwitchClient {
                     _dbg_chunk_start.elapsed().as_secs_f64()
                 );
             }
-            match self.gql_request(chunk).await {
-                Ok(json) => {
-                    if let Some(data_array) = json.as_array() {
-                        for response_json in data_array {
-                            if let Some(channel_data) = response_json.get("data").and_then(|d| d.get("user")) {
-                                if let Some(id) = channel_data.get("id").and_then(|v| v.as_i64()).or_else(|| channel_data.get("id").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok())) {
-                                    acl_streams_map.insert(id, channel_data.clone());
-                                }
-                            }
-                        }
+            for row in self.send_batch(chunk).await.into_iter().flatten() {
+                if let Some(user) = row.pointer("/data/user") {
+                    if let Some(id) = channel_id(user) {
+                        acl_streams_map.insert(id, user.clone());
                     }
-                }
-                Err(e) => {
-                    debug!("Failed to fetch stream info batch: {}", e);
                 }
             }
         }
@@ -1359,7 +1460,7 @@ impl TwitchClient {
         // If available_drops_check is enabled, fetch available drops for online channels
         let mut acl_available_drops_map: std::collections::HashMap<i64, Vec<serde_json::Value>> = std::collections::HashMap::new();
         
-        if self.settings.read().available_drops_check() {
+        if available_drops_check {
             let available_gql_ops: Vec<GQLOperation> = acl_streams_map
                 .iter()
                 .filter_map(|(channel_id, channel_data)| {
@@ -1382,32 +1483,18 @@ impl TwitchClient {
                 let available_gql_chunks: Vec<Vec<GQLOperation>> = crate::utils::chunk(&available_gql_ops, 20);
                 
                 for chunk in available_gql_chunks {
-                    match self.gql_request(chunk).await {
-                        Ok(json) => {
-                            if let Some(data_array) = json.as_array() {
-                                for response_json in data_array {
-                                    if let Some(available_info) = response_json.get("data").and_then(|d| d.get("channel")) {
-                                        if let Some(id) = available_info.get("id").and_then(|v| v.as_i64()).or_else(|| available_info.get("id").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok())) {
-                                            let drops = available_info
-                                                .get("viewerDropCampaigns")
-                                                .and_then(|v| v.as_array())
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            acl_available_drops_map.insert(id, drops);
-                                        }
-                                    }
-                                }
+                    for row in self.send_batch(chunk).await.into_iter().flatten() {
+                        if let Some(channel) = row.pointer("/data/channel") {
+                            if let Some(id) = channel_id(channel) {
+                                let drops = channel["viewerDropCampaigns"].as_array().cloned().unwrap_or_default();
+                                acl_available_drops_map.insert(id, drops);
                             }
-                        }
-                        Err(e) => {
-                            debug!("Failed to fetch available drops batch: {}", e);
                         }
                     }
                 }
             }
         }
 
-        // Update each channel with the results
         for channel_arc in channels {
             let channel_id = {
                 let channel = channel_arc.lock().await;
@@ -1422,7 +1509,7 @@ impl TwitchClient {
                         .unwrap_or_default();
                     
                     let mut channel = channel_arc.lock().await;
-                    channel.external_update(channel_data, &available_drops);
+                    channel.external_update(twitch, channel_data, &available_drops);
                 }
             }
         }
@@ -1430,6 +1517,9 @@ impl TwitchClient {
         Ok(())
     }
 
+}
+
+impl TwitchClient {
     /// Get the authentication state
     pub async fn get_auth(&mut self) -> Result<AuthState> {
         let mut auth_state = self.auth_state.write().clone();
@@ -1508,15 +1598,13 @@ impl TwitchClient {
     /// otherwise the index of the game in wanted_games.
     pub fn get_priority(&self, channel: &crate::core::channel::Channel) -> i64 {
         let max_int = i64::MAX;
-        let game = channel.game();
-        match game {
-            Some(game) => {
-                self.wanted_games
-                    .iter()
-                    .position(|g| g.name == game.name)
-                    .map(|pos| pos as i64)
-                    .unwrap_or(max_int)
-            }
+        match channel.game() {
+            Some(game) => self
+                .wanted_games
+                .iter()
+                .position(|g| *g == game)
+                .map(|pos| pos as i64)
+                .unwrap_or(max_int),
             None => max_int,
         }
     }
@@ -1589,6 +1677,24 @@ impl TwitchClient {
 
     /// Determines if the given channel qualifies as a switch candidate.
     /// Mirrors Python's should_switch (twitch.py:1091).
+    ///
+    /// `watching_id` is the currently-watched channel's ID, or `None`.
+    pub async fn should_switch_id(&self, channel: &crate::core::channel::Channel, watching_id: Option<i64>) -> bool {
+        match watching_id {
+            None => self.should_switch(channel, None),
+            Some(id) if id == channel.id => false,
+            Some(id) => match self.channels.get(&id) {
+                Some(watching) => {
+                    let watching = watching.lock().await;
+                    self.should_switch(channel, Some(&watching))
+                }
+                None => self.should_switch(channel, None),
+            },
+        }
+    }
+
+    /// Determines if the given channel qualifies as a switch candidate.
+    /// Mirrors Python's should_switch (twitch.py:1091).
     pub fn should_switch(
         &self,
         channel: &crate::core::channel::Channel,
@@ -1617,17 +1723,21 @@ impl TwitchClient {
     /// Start watching the given channel.
     /// Mirrors Python's watch (twitch.py:1110).
     pub async fn watch(&self, channel_id: i64, update_status: bool) {
-        let name = match self.channels.get(&channel_id) {
-            Some(ch) => ch.lock().await.name().to_string(),
-            None => String::new(),
+        let name = if update_status {
+            match self.channels.get(&channel_id) {
+                Some(ch) => Some(ch.lock().await.name().to_string()),
+                None => None,
+            }
+        } else {
+            None
         };
-        {
-            let mut watching = self.watching_channel.write();
-            *watching = Some(channel_id);
-        }
-        if update_status {
-            let status_text = format!("Watching: {}", name);
-            self.print(&status_text);
+        self.set_watching(channel_id, name.as_deref());
+    }
+
+    fn set_watching(&self, channel_id: i64, name: Option<&str>) {
+        *self.watching_channel.write() = Some(channel_id);
+        if let Some(name) = name {
+            self.print(&format!("Watching: {}", name));
         }
     }
 
@@ -1637,6 +1747,95 @@ impl TwitchClient {
         {
             let mut watching = self.watching_channel.write();
             *watching = None;
+        }
+    }
+
+    async fn switch_if_better(client: &Arc<tokio::sync::Mutex<Self>>, channel: &Channel) {
+        let (current, watching) = {
+            let client = client.lock().await;
+            let id = *client.watching_channel.read();
+            (id, id.and_then(|id| client.channels.get(&id).cloned()))
+        };
+        if current == Some(channel.id) {
+            return;
+        }
+        let watching = match watching {
+            Some(watching) => Some(watching.lock().await.clone()),
+            None => None,
+        };
+        let client = client.lock().await;
+        if *client.watching_channel.read() != current
+            || !client.should_switch(channel, watching.as_ref())
+        {
+            return;
+        }
+        client.set_watching(channel.id, Some(channel.name()));
+        if matches!(client.state(), State::Idle | State::Restart) {
+            client.change_state(State::Restart);
+        }
+    }
+
+    /// React to a channel's stream being created, replaced or dropped.
+    /// Mirrors Python's on_channel_update (twitch.py:1181-1237).
+    pub async fn on_channel_update(
+        client: &Arc<tokio::sync::Mutex<Self>>,
+        channel: &crate::core::channel::Channel,
+        stream_before: Option<Arc<parking_lot::RwLock<crate::core::channel::Stream>>>,
+        stream_after: Option<Arc<parking_lot::RwLock<crate::core::channel::Stream>>>,
+    ) {
+        match &stream_before {
+            None => {
+                if stream_after.is_some() {
+                    info!("{} goes ONLINE", channel.name());
+                    Self::switch_if_better(client, channel).await;
+                } else {
+                    // Channel was OFFLINE and stays that way
+                    debug!("{} stays OFFLINE", channel.name());
+                }
+            }
+            Some(before) => {
+                let watching_id = {
+                    let guard = client.lock().await;
+                    let id = *guard.watching_channel.read();
+                    id
+                };
+                let after_drops = stream_after.as_ref().map(|s| s.read().drops_enabled);
+                if watching_id == Some(channel.id) {
+                    let can = {
+                        let guard = client.lock().await;
+                        guard.can_watch(channel)
+                    };
+                    if !can {
+                        // we can't watch it anymore
+                        match after_drops {
+                            None => {
+                                let guard = client.lock().await;
+                                guard.print(&format!("{} goes offline", channel.name()));
+                            }
+                            Some(after) => {
+                                info!(
+                                    "{} status has been updated, switching... (🎁: {} -> {})",
+                                    channel.name(),
+                                    drops_flag(before.read().drops_enabled),
+                                    drops_flag(after),
+                                );
+                            }
+                        }
+                        let guard = client.lock().await;
+                        guard.change_state(State::ChannelSwitch);
+                    }
+                } else if after_drops.is_none() {
+                    info!("{} goes OFFLINE", channel.name());
+                } else {
+                    info!(
+                        "{} status has been updated (🎁: {} -> {})",
+                        channel.name(),
+                        drops_flag(before.read().drops_enabled),
+                        drops_flag(after_drops.unwrap()),
+                    );
+                    Self::switch_if_better(client, channel).await;
+                }
+            }
         }
     }
 
@@ -1692,7 +1891,18 @@ impl TwitchClient {
     }
 
     /// Main run loop
-    pub async fn run(&mut self) -> Result<()> {
+    pub async fn run(twitch: &Arc<tokio::sync::Mutex<Self>>) -> Result<()> {
+        let pool = twitch.lock().await.websocket.clone();
+        let result = async {
+            twitch.lock().await.initialize().await?;
+            Self::run_states(twitch).await
+        }
+        .await;
+        pool.lock().await.stop(true).await?;
+        result
+    }
+
+    async fn initialize(&mut self) -> Result<()> {
         info!("Starting main run loop");
 
         // Get auth state
@@ -1700,183 +1910,157 @@ impl TwitchClient {
         let auth_state = self.get_auth().await?;
         info!("Got auth state, user_id: {:?}", auth_state.user_id);
 
-        // Start websocket pool
-        info!("Starting websocket pool...");
-        self.websocket.lock().await.start().await?;
-        info!("Websocket pool started");
-
-        // Add default topics
-        info!("Adding default topics...");
-        let default_topics: std::collections::HashSet<_> = vec![
-            crate::core::websocket::WebsocketTopic::User {
-                topic_type: "Drops".to_string(),
-                user_id: auth_state.user_id.unwrap_or(0),
-            },
-            crate::core::websocket::WebsocketTopic::User {
-                topic_type: "Notifications".to_string(),
-                user_id: auth_state.user_id.unwrap_or(0),
-            },
-        ]
-        .into_iter()
-        .collect();
-        self.websocket.lock().await.add_topics(default_topics)?;
-        info!("Added default topics");
+        let Some(user_id) = auth_state.user_id else {
+            return Err(MinerError::login("Missing Twitch user ID for subscriptions").into());
+        };
+        if auth_state.access_token.as_deref().is_none_or(str::is_empty) {
+            return Err(MinerError::login("Missing Twitch access token for subscriptions").into());
+        }
+        let mut pool = self.websocket.lock().await;
+        pool.start().await?;
+        let topics = ["Drops", "Notifications"].map(|name| WebsocketTopic::User {
+            topic_type: name.to_owned(),
+            user_id,
+        });
+        pool.add_topics(topics.into())?;
+        drop(pool);
 
         // Change to InventoryFetch state before entering loop
         self.change_state(State::InventoryFetch);
+        Ok(())
+    }
 
-        // Main state machine loop
-        info!("Entering main state machine loop");
+    async fn run_states(twitch: &Arc<tokio::sync::Mutex<Self>>) -> Result<()> {
         loop {
-            let current_state = self.state();
+            let mut client = twitch.lock().await;
+            let signal = Arc::clone(&client.state_change);
+            let changed = signal.notified();
+            match client.state() {
+                State::Idle => {
+                    client.stop_watching();
+                    drop(client);
+                    changed.await;
+                }
+                State::ChannelSwitch => {
+                    drop(client);
+                    tokio::select! {
+                        biased;
+                        _ = changed => {}
+                        next = Self::switch_channel(twitch) => {
+                            let client = twitch.lock().await;
+                            if client.state() == State::ChannelSwitch {
+                                client.change_state(next);
+                            }
+                        }
+                    }
+                }
+                State::Restart => {
+                    let signal = Arc::clone(&client.watching_restart);
+                    let restart = signal.notified();
+                    drop(client);
+                    tokio::select! {
+                        biased;
+                        _ = changed => {}
+                        _ = restart => {}
+                        _ = Self::watch_loop(twitch) => {
+                            let client = twitch.lock().await;
+                            if client.state() == State::Restart {
+                                client.change_state(State::Idle);
+                            }
+                        }
+                    }
+                }
+                State::Exit => {
+                    client.stop_watching();
+                    let task = client.mnt_task.take();
+                    drop(client);
+                    if let Some(task) = task {
+                        Self::stop_maintenance(task).await;
+                    }
+                    return Ok(());
+                }
+                _ => {
+                    drop(client);
+                    Self::advance_to_wait(twitch).await?;
+                }
+            }
+        }
+    }
+
+    async fn advance_to_wait(twitch: &Arc<tokio::sync::Mutex<Self>>) -> Result<()> {
+        loop {
+            let mut client = twitch.lock().await;
+            let current_state = client.state();
+            let signal = client.state_change.clone();
+            let changed = signal.notified();
             info!("Current state: {:?}", current_state);
 
             match current_state {
-                State::Idle => {
-                    info!("State: Idle");
-                    
-                    // Stop watching any channel
-                    self.stop_watching();
-                    
-                    // Wait for state_change signal (Python clears _state_change and waits)
-                    // In Python, this would wait for websocket notifications or periodic timers
-                    // to trigger InventoryFetch via state_change
-                    self.state_change.notified().await;
-                }
+                State::Idle | State::Restart | State::ChannelSwitch | State::Exit => return Ok(()),
                 State::InventoryFetch => {
                     info!("State: InventoryFetch");
                     
-                    // Ensure websocket is running
-                    let mut ws_pool = self.websocket.lock().await;
-                    if !ws_pool.is_running() {
-                        ws_pool.start().await?;
+                    let pool = client.websocket.clone();
+                    drop(client);
+                    let fetch = async {
+                        let mut pool = pool.lock().await;
+                        if !pool.is_running() {
+                            pool.start().await?;
+                        }
+                        drop(pool);
+                        Self::refresh_inventory(twitch).await
+                    };
+                    let result = tokio::select! {
+                        biased;
+                        _ = changed => continue,
+                        result = fetch => result,
+                    };
+                    let client = twitch.lock().await;
+                    if client.state() != current_state {
+                        continue;
                     }
-                    drop(ws_pool);
-                    
-                    // Fetch inventory
-                    match self.fetch_inventory().await {
+                    match result {
                         Ok(()) => {
-                            info!("Inventory fetched successfully");
+                            if let Err(e) = client.save(false) {
+                                warn!("Failed to save state after inventory fetch: {}", e);
+                            }
                         }
-                        Err(e) => {
-                            error!("Failed to fetch inventory: {}", e);
-                        }
+                        Err(e) => error!("Failed to fetch inventory: {}", e),
                     }
-                    
-                    // Save state after successful inventory fetch
-                    if let Err(e) = self.save(false) {
-                        warn!("Failed to save state after inventory fetch: {}", e);
-                    }
-                    
-                    self.change_state(State::GamesUpdate);
+                    client.change_state(State::GamesUpdate);
                 }
                 State::GamesUpdate => {
-                    info!("State: GamesUpdate");
-
-                    // Claim drops from expired and active campaigns
-                    // (Python: for campaign in inventory: if not upcoming: for drop in drops: if drop.can_claim: claim)
                     let now = chrono::Utc::now();
-                    let mut campaigns_to_claim: Vec<(String, serde_json::Value)> = Vec::new();
-                    
-                    for campaign in &self.inventory {
-                        let campaign_id = &campaign.id;
-                        
-                        // Skip upcoming campaigns
-                        if now < campaign.starts_at {
-                            continue;
-                        }
-                        
-                        // Check if any drops can be claimed
-                        for drop in campaign.drops() {
-                            let drop_id = &drop.base.id;
-                            let claim_id = &drop.base.claim_id;
-                            
-                            // Can claim if: claim_id exists, not already claimed, and within 24h of campaign end
-                            if drop.base.can_claim(campaign.ends_at) {
-                                campaigns_to_claim.push((campaign_id.clone(), serde_json::json!({})));
-                                debug!("Drop {} can be claimed (claim_id: {:?})", drop_id, claim_id);
-                            }
+                    let mut claims = Vec::new();
+                    for campaign in client.inventory.iter().filter(|c| now >= c.starts_at) {
+                        for drop in campaign.drops().filter(|d| d.base.can_claim(campaign.ends_at)) {
+                            claims.push(drop.base.id.clone());
                         }
                     }
-                    
-                    if !campaigns_to_claim.is_empty() {
-                        info!("Found {} campaigns with claimable drops", campaigns_to_claim.len());
-                        
-                        // Claim each drop via GQL mutation
-                        for (campaign_id, _) in &campaigns_to_claim {
-                            // Find the campaign in inventory (clone to avoid borrow conflicts)
-                            let campaign = match self.inventory.iter().find(|c| &c.id == campaign_id) {
-                                Some(c) => c.clone(),
-                                None => continue,
-                            };
-                            
-                            let campaign_name = campaign.name.clone();
-                            
-                            // Find drops that can be claimed (clone drops to avoid borrow conflicts)
-                            let drops: Vec<_> = campaign.drops().collect();
-                            for drop in drops {
-                                let claim_id = drop.base.claim_id.clone();
-                                let is_claimed = drop.base.is_claimed;
-                                
-                                if let Some(claim_id) = claim_id {
-                                    if !is_claimed {
-                                        // Build ClaimDrop mutation
-                                        let claim_query = &self.gql_queries["ClaimDrop"];
-                                        let claim_op = GQLOperation::new(
-                                            &claim_query.operation_name,
-                                            ""
-                                        ).with_query_hash(&claim_query.sha256)
-                                        .with_variables(serde_json::json!({
-                                            "input": {
-                                                "dropInstanceID": claim_id
-                                            }
-                                        }));
-                                        
-                                        match self.gql_request(vec![claim_op]).await {
-                                            Ok(response) => {
-                                                // Check response for success
-                                                if let Some(data) = response.get("data") {
-                                                    if let Some(claim_result) = data.get("claimDropRewards") {
-                                                        if !claim_result.is_null() {
-                                                            let status = claim_result.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                                                            if status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED" {
-                                                                info!("Claimed drop {} from campaign: {}", &drop.base.id, campaign_name);
-                                                                
-                                                                // Update isClaimed in inventory
-                                                                if let Some(inv_campaign) = self.inventory.iter_mut().find(|c| &c.id == campaign_id) {
-                                                                    if let Some(inv_drop) = inv_campaign.timed_drops.get_mut(&drop.base.id) {
-                                                                        inv_drop.base.is_claimed = true;
-                                                                    }
-                                                                }
-                                                            } else {
-                                                                warn!("Failed to claim drop {} from {}: status {}", &drop.base.id, campaign_name, status);
-                                                            }
-                                                        }
-                                                    } else if let Some(errors) = data.get("errors").and_then(|v| v.as_array()) {
-                                                        if !errors.is_empty() {
-                                                            warn!("GQL errors claiming drop {} from {}: {:?}", &drop.base.id, campaign_name, errors);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                warn!("GQL request failed claiming drop {} from {}: {}", &drop.base.id, campaign_name, e);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                    drop(client);
+                    let claim_pending = async {
+                        for id in claims {
+                            Self::claim_drop(twitch, &id, None).await;
                         }
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = changed => continue,
+                        _ = claim_pending => {}
+                    }
+                    let mut client = twitch.lock().await;
+                    if client.state() != current_state {
+                        continue;
                     }
 
                     // Sort campaigns based on priority_mode (Python lines 744-755)
-                    let mut sorted_campaigns: Vec<crate::core::inventory::DropsCampaign> = self.inventory.clone();
+                    let mut sorted_campaigns: Vec<crate::core::inventory::DropsCampaign> = client.inventory.clone();
                     let priority_only = {
-                        let priority_mode = self.settings.read().priority_mode();
+                        let priority_mode = client.settings.read().priority_mode();
                         priority_mode == crate::constants::PriorityMode::PriorityOnly
                     };
                     if !priority_only {
-                        let priority_mode = self.settings.read().priority_mode();
+                        let priority_mode = client.settings.read().priority_mode();
                         match priority_mode {
                             crate::constants::PriorityMode::EndingSoonest => {
                                 sorted_campaigns.sort_by_key(|c| c.ends_at);
@@ -1893,7 +2077,7 @@ impl TwitchClient {
                     }
                     // Secondary sort: priority games first, non-priority last
                     let priority: Vec<String> = {
-                        let settings_guard = self.settings.read();
+                        let settings_guard = client.settings.read();
                         settings_guard.priority().to_vec()
                     };
                     {
@@ -1908,11 +2092,11 @@ impl TwitchClient {
                     }
 
                     // Figure out which games we want
-                    self.wanted_games.clear();
+                    client.wanted_games.clear();
 
                     // Get settings (exclude, priority, priority_mode)
                     let (exclude, priority, priority_mode) = {
-                        let settings = self.settings.read();
+                        let settings = client.settings.read();
                         (
                             settings.exclude().clone(),
                             settings.priority().to_vec(),
@@ -1928,37 +2112,37 @@ impl TwitchClient {
                         let not_excluded = !exclude.contains(&game.name);
                         let in_priority = !priority_only || priority.contains(&game.name);
 
-                        if not_excluded && in_priority && !self.wanted_games.contains(&game) {
-                            self.wanted_games.push(game);
+                        if not_excluded && in_priority && !client.wanted_games.contains(&game) {
+                            client.wanted_games.push(game);
                         }
                     }
 
-                    info!("Found {} wanted games", self.wanted_games.len());
+                    info!("Found {} wanted games", client.wanted_games.len());
 
                     // Set full cleanup flag for the next ChannelsCleanup pass
-                    self.full_cleanup = true;
+                    client.full_cleanup = true;
 
                     // Restart watching so the watch loop picks up new state
-                    self.restart_watching();
+                    client.restart_watching();
 
-                    self.change_state(State::ChannelsCleanup);
+                    client.change_state(State::ChannelsCleanup);
                 }
                 State::ChannelsCleanup => {
                     info!("State: ChannelsCleanup");
 
                     // Use and reset the full_cleanup flag (Python lines 773, 790)
-                    let full_cleanup = self.full_cleanup;
-                    self.full_cleanup = false;
+                    let full_cleanup = client.full_cleanup;
+                    client.full_cleanup = false;
                     
                     // Determine which channels to remove
-                    let to_remove_channels: Vec<i64> = if self.wanted_games.is_empty() || full_cleanup {
+                    let to_remove_channels: Vec<i64> = if client.wanted_games.is_empty() || full_cleanup {
                         // No games selected or full cleanup: remove everything
-                        self.channels.keys().cloned().collect()
+                        client.channels.keys().cloned().collect()
                     } else {
                         // Remove channels that:
                         // - aren't ACL-based
                         // - and are offline OR online but not streaming a wanted game
-                        self.channels
+                        client.channels
                             .iter()
                             .filter_map(|(channel_id, channel_arc)| {
                                 // Block to lock the channel and check its state
@@ -1983,7 +2167,7 @@ impl TwitchClient {
                                                         let stream = stream_arc.read();
                                                         if let Some(ref game) = stream.game {
                                                             // Check if game is in wanted_games
-                                                            self.wanted_games.contains(game)
+                                                            client.wanted_games.contains(game)
                                                         } else {
                                                             // No game info, remove
                                                             true
@@ -2013,32 +2197,15 @@ impl TwitchClient {
                     };
                     
                     if !to_remove_channels.is_empty() {
-                        // Remove websocket topics for these channels
-                        let mut topics_to_remove: std::collections::HashSet<String> = std::collections::HashSet::new();
-                        for channel_id in &to_remove_channels {
-                            topics_to_remove.insert(
-                                crate::core::websocket::WebsocketTopic::Channel {
-                                    topic_type: "StreamState".to_string(),
-                                    channel_id: *channel_id,
-                                }
-                                .to_string()
-                            );
-                            topics_to_remove.insert(
-                                crate::core::websocket::WebsocketTopic::Channel {
-                                    topic_type: "StreamUpdate".to_string(),
-                                    channel_id: *channel_id,
-                                }
-                                .to_string()
-                            );
-                        }
-                        
-                        // Remove topics from websocket pool
-                        let mut ws_pool = self.websocket.lock().await;
-                        ws_pool.remove_topics(topics_to_remove);
-                        
+                        let topics = to_remove_channels.iter().copied()
+                            .flat_map(WebsocketTopic::for_channel)
+                            .map(|topic| topic.to_string())
+                            .collect();
+                        client.websocket.lock().await.remove_topics(topics).await?;
+
                         // Remove channels from inventory
                         for channel_id in &to_remove_channels {
-                            if let Some(channel_arc) = self.channels.remove(channel_id) {
+                            if let Some(channel_arc) = client.channels.remove(channel_id) {
                                 let channel_lock = channel_arc.lock().await;
                                 // Call remove() to cancel pending tasks (Python: channel.py:390)
                                 // We can't call remove(self) since we only have a lock, not ownership
@@ -2053,30 +2220,29 @@ impl TwitchClient {
                         debug!("Removed {} channels", to_remove_channels.len());
                     }
                     
-                    if !self.wanted_games.is_empty() {
-                        self.change_state(State::ChannelsFetch);
+                    if !client.wanted_games.is_empty() {
+                        client.change_state(State::ChannelsFetch);
                     } else {
                         // With no games available, switch to IDLE after cleanup
-                        self.print("No campaigns available");
-                        self.change_state(State::Idle);
+                        client.print("No campaigns available");
+                        client.change_state(State::Idle);
                     }
                 }
                 State::ChannelsFetch => {
                     info!("State: ChannelsFetch");
                     
-                    if self.wanted_games.is_empty() {
+                    if client.wanted_games.is_empty() {
                         info!("No wanted games, skipping channel fetch");
-                        self.change_state(State::Idle);
+                        client.change_state(State::Idle);
                         continue;
                     }
                     
-                    info!("Wanted games: {:?}", self.wanted_games.iter().map(|g| &g.name).collect::<Vec<_>>());
+                    info!("Wanted games: {:?}", client.wanted_games.iter().map(|g| &g.name).collect::<Vec<_>>());
                     
-                    // Start with all current channels, clear the memory
-                    let mut new_channels: Vec<Arc<tokio::sync::Mutex<crate::core::channel::Channel>>> = 
-                        self.channels.values().cloned().collect();
-                    self.channels.clear();
-                    
+                    let mut new_channels: Vec<_> = client.channels.values().cloned().collect();
+                    let check = client.settings.read().available_drops_check();
+                    let transport = client.gql_transport().await?;
+
                     // Split campaigns into ACL-based and no-ACL games
                     let mut no_acl_games: Vec<crate::utils::Game> = Vec::new();
                     let mut acl_channels_json: Vec<serde_json::Value> = Vec::new();
@@ -2084,15 +2250,12 @@ impl TwitchClient {
                     // Calculate next_hour for can_earn_within check
                     let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
                     
-                    // Clone inventory to avoid borrow issues
-                    let inventory_clone = self.inventory.clone();
-                    
-                    for campaign in &inventory_clone {
-                        // Check if campaign's game is in wanted_games
-                        let campaign_game_name = &campaign.game.name;
-                        
-                        let is_wanted = self.wanted_games.iter().find(|g| g.name == *campaign_game_name).is_some();
-                        
+                    for campaign in &client.inventory {
+                        // Python compares by game id here (twitch.py:759
+                        // `game not in self.wanted_games`); `game.name` is used
+                        // only for the separate exclude/priority list lookups.
+                        let is_wanted = client.wanted_games.contains(&campaign.game);
+
                         if !is_wanted {
                             continue;
                         }
@@ -2123,6 +2286,8 @@ impl TwitchClient {
                     
                     info!("Found {} ACL channels and {} no-ACL games", acl_channels_json.len(), no_acl_games.len());
                     
+                    drop(client);
+
                     // Remove ACL channels that already exist in new_channels
                     let mut existing_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
                     for ch in new_channels.iter() {
@@ -2144,53 +2309,36 @@ impl TwitchClient {
                         acl_channels_json.truncate(max_channels);
                     }
                     
-                    // bulk_check_online for ACL channels
-                    if !acl_channels_json.is_empty() {
-                        info!("Checking online status for {} ACL channels", acl_channels_json.len());
-                        
-                        // Create Channel objects from JSON
-                        let mut acl_channel_objs: Vec<Arc<tokio::sync::Mutex<crate::core::channel::Channel>>> = Vec::new();
-                        let self_arc_ref = self.self_arc().await;
-                        debug!("bulk_check_online: got self_arc, starting from_acl loop over {} channels", acl_channels_json.len());
-                        
-                        for channel_data in acl_channels_json {
-                            match crate::core::channel::Channel::from_acl(self_arc_ref.clone(), &channel_data) {
-                                Ok(ch) => {
-                                    acl_channel_objs.push(Arc::new(tokio::sync::Mutex::new(ch)));
-                                }
-                                Err(e) => {
-                                    warn!("Failed to create ACL channel: {}", e);
+                    let discover = async {
+                        if !acl_channels_json.is_empty() {
+                            let mut channels = Vec::new();
+                            for data in acl_channels_json {
+                                match Channel::from_acl(twitch.clone(), &data) {
+                                    Ok(ch) => channels.push(Arc::new(tokio::sync::Mutex::new(ch))),
+                                    Err(err) => warn!("Failed to create ACL channel: {err}"),
                                 }
                             }
+                            transport.bulk_check_online(twitch, &mut channels, check).await?;
+                            new_channels.extend(channels);
                         }
-                        
-                        debug!("bulk_check_online: from_acl loop done, built {} channel objs, calling bulk_check_online", acl_channel_objs.len());
-                        // Check online status
-                        if let Err(e) = self.bulk_check_online(&mut acl_channel_objs).await {
-                            error!("Failed to bulk check online: {}", e);
-                        }
-                        
-                        // Add to new_channels
-                        new_channels.extend(acl_channel_objs);
-                    }
-                    
-                    // For each no-ACL game, get live streams with drops enabled.
-                    // NOTE: Python uses get_live_streams' default limit of 20 and
-                    // Twitch caps the directory `first` argument at 100, so do not
-                    // pass MAX_CHANNELS (199) here or the query errors out.
-                    for game in &no_acl_games {
-                        info!("Fetching live streams for game: {}", game.name);
-                        match self.get_live_streams(game, 20, true).await {
-                            Ok(streams) => {
-                                info!("Found {} channels for {}", streams.len(), game.name);
-                                new_channels.extend(streams);
-                            }
-                            Err(e) => {
-                                error!("Failed to fetch live streams for {}: {}", game.name, e);
+                        for game in &no_acl_games {
+                            match transport.get_live_streams(twitch, game, 20, true).await {
+                                Ok(streams) => new_channels.extend(streams),
+                                Err(err) => warn!("Failed to fetch live streams: {err}"),
                             }
                         }
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = changed => continue,
+                        result = discover => result?,
                     }
-                    
+                    let mut client = twitch.lock().await;
+                    if client.state() != current_state {
+                        continue;
+                    }
+
                     // Sort channels: by viewers (desc), then ACL-based (desc), then priority.
                     // Mirrors Python (twitch.py:845-849): three sequential stable sorts.
                     // NOTE: Viewers sort also ensures ONLINE channels are sorted to the top.
@@ -2202,7 +2350,7 @@ impl TwitchClient {
                         let guard = ch.lock().await;
                         let viewers = Self::viewers_key(&guard);
                         let acl_based = guard.acl_based;
-                        let priority = self.get_priority(&guard);
+                        let priority = client.get_priority(&guard);
                         sort_keys.push((viewers, acl_based, priority));
                     }
 
@@ -2226,80 +2374,69 @@ impl TwitchClient {
                         new_channels.truncate(max_channels);
                     }
                     
-                    // Store the new channels
+                    client.channels.clear();
                     for channel in &new_channels {
                         let channel_lock = channel.lock().await;
-                        self.channels.insert(channel_lock.id, Arc::clone(channel));
+                        client.channels.insert(channel_lock.id, Arc::clone(channel));
                     }
                     
-                    info!("Stored {} channels", self.channels.len());
+                    info!("Stored {} channels", client.channels.len());
 
                     {
                         let mut online_count = 0usize;
                         let mut drops_count = 0usize;
                         let mut watchable_count = 0usize;
-                        for ch in self.channels.values() {
+                        for ch in client.channels.values() {
                             let guard = ch.lock().await;
                             if guard.online() { online_count += 1; }
                             if guard.drops_enabled() { drops_count += 1; }
-                            if self.can_watch(&guard) { watchable_count += 1; }
+                            if client.can_watch(&guard) { watchable_count += 1; }
                         }
                         info!("Channel diagnostics: {} online, {} drops_enabled, {} watchable", online_count, drops_count, watchable_count);
                     }
                     
-                    // Subscribe to websocket topics for these channels
-                    let mut topics_to_add: std::collections::HashSet<crate::core::websocket::WebsocketTopic> = std::collections::HashSet::new();
-                    for channel_id in self.channels.keys() {
-                        topics_to_add.insert(
-                            crate::core::websocket::WebsocketTopic::Channel {
-                                topic_type: "StreamState".to_string(),
-                                channel_id: *channel_id,
-                            }
-                        );
-                        topics_to_add.insert(
-                            crate::core::websocket::WebsocketTopic::Channel {
-                                topic_type: "StreamUpdate".to_string(),
-                                channel_id: *channel_id,
-                            }
-                        );
+                    {
+                        let mut pool = client.websocket.lock().await;
+                        let removed = existing_ids.into_iter()
+                            .filter(|id| !client.channels.contains_key(id))
+                            .flat_map(WebsocketTopic::for_channel)
+                            .map(|topic| topic.to_string())
+                            .collect();
+                        pool.remove_topics(removed).await?;
+                        let topics = client.channels.keys().copied()
+                            .flat_map(WebsocketTopic::for_channel)
+                            .collect();
+                        pool.add_topics(topics)?;
                     }
-                    
-                    if !topics_to_add.is_empty() {
-                        let mut ws_pool = self.websocket.lock().await;
-                        if let Err(e) = ws_pool.add_topics(topics_to_add) {
-                            error!("Failed to add websocket topics: {}", e);
-                        }
-                        info!("Subscribed to {} channels", self.channels.len());
-                    }
-                    
+
                     // Relink watching channel after cleanup, or stop watching if it no longer qualifies
-                    let watching_id = *self.watching_channel.read();
+                    let watching_id = *client.watching_channel.read();
                     if let Some(old_id) = watching_id {
-                        if let Some(new_watching) = self.channels.get(&old_id) {
+                        if let Some(new_watching) = client.channels.get(&old_id) {
                             let new_watching_lock = new_watching.lock().await;
-                            if self.can_watch(&new_watching_lock) {
+                            if client.can_watch(&new_watching_lock) {
                                 // Update the watching channel to point to the new object
-                                let mut watching_guard = self.watching_channel.write();
+                                let mut watching_guard = client.watching_channel.write();
                                 *watching_guard = Some(old_id);
                                 info!("Relinked watching channel: {}", new_watching_lock.name());
                             } else {
                                 // We've removed a channel we were watching
-                                self.stop_watching();
+                                client.stop_watching();
                                 info!("Stopped watching channel {} (no longer qualifies)", old_id);
                             }
                         } else {
                             // Channel was removed
-                            self.stop_watching();
+                            client.stop_watching();
                             info!("Stopped watching channel {} (removed)", old_id);
                         }
                     }
                     
                     // Pre-display the active drop with a subtracted minute
                     // Find first channel we can watch and display its active campaign's first drop
-                    for channel in self.channels.values() {
+                    for channel in client.channels.values() {
                         let channel_lock = channel.lock().await;
-                        if self.can_watch(&channel_lock) {
-                            if let Some(active_campaign) = self.get_active_campaign(Some(&channel_lock)) {
+                        if client.can_watch(&channel_lock) {
+                            if let Some(active_campaign) = client.get_active_campaign(Some(&channel_lock)) {
                                 // Extract the first drop from the campaign
                                 let mut drops: Vec<_> = active_campaign.drops().collect();
                                 drops.sort_by_key(|d| d.base.starts_at);
@@ -2317,617 +2454,495 @@ impl TwitchClient {
                         }
                     }
                     
-                    info!("Finished ChannelsFetch processing: {} channels stored, transitioning to ChannelSwitch", self.channels.len());
-                    self.change_state(State::ChannelSwitch);
-                }
-                State::ChannelSwitch => {
-                    info!("State: ChannelSwitch");
-
-                    // Get the current watching channel
-                    let current_channel_id = *self.watching_channel.read();
-
-                    // Find a new channel to watch based on should_switch logic
-                    // (Python lines 917-955)
-                    let mut new_watching: Option<(i64, Arc<tokio::sync::Mutex<crate::core::channel::Channel>>)> = None;
-
-                    // Sort channels by priority (get_priority) and find the first
-                    // channel that qualifies for a switch
-                    let mut channels_sorted: Vec<(i64, Arc<tokio::sync::Mutex<crate::core::channel::Channel>>, i64)> =
-                        self.channels.iter().map(|(id, ch)| (*id, Arc::clone(ch), 0i64)).collect();
-
-                    // Compute priorities for sorting
-                    {
-                        for entry in channels_sorted.iter_mut() {
-                            let channel = entry.1.lock().await;
-                            entry.2 = self.get_priority(&channel);
-                        }
-                    }
-                    channels_sorted.sort_by_key(|e| e.2);
-
-                    // Get the current watching channel object if it exists
-                    let watching_channel_obj: Option<Arc<tokio::sync::Mutex<crate::core::channel::Channel>>> =
-                        current_channel_id.and_then(|id| self.channels.get(&id).cloned());
-
-                    for (channel_id, channel_arc, _priority) in &channels_sorted {
-                        let channel = channel_arc.lock().await;
-                        let watching_ref = match watching_channel_obj.as_ref() {
-                            Some(w) => Some(w.lock().await),
-                            None => None,
-                        };
-                        let watching_opt = watching_ref.as_ref().map(|w| &**w);
-
-                        if self.should_switch(&channel, watching_opt) {
-                            new_watching = Some((*channel_id, Arc::clone(channel_arc)));
-                            break;
-                        }
-                    }
-
-                    if let Some((channel_id, channel_arc)) = new_watching {
-                        let channel_name = {
-                            let channel = channel_arc.lock().await;
-                            channel.name().to_string()
-                        };
-
-                        info!("Switching to channel: {} (ID: {})", channel_name, channel_id);
-
-                        // Update watching channel
-                        self.watch(channel_id, true).await;
-
-                        // Send watch payload
-                        {
-                            let channel = channel_arc.lock().await;
-                            if let Some(ref stream) = channel.stream {
-                                let user_id = self.auth_state.read().user_id.unwrap_or(0);
-                                let payload = {
-                                    let stream_guard = stream.read();
-                                    stream_guard.gql_payload(user_id).await
-                                };
-                                match payload {
-                                    Ok(payload) => {
-                                        info!("Sending watch payload to channel {}", channel_name);
-
-                                        let variables = payload.variables.clone().unwrap_or_else(|| serde_json::json!({}));
-                                        let ops = vec![GQLOperation::new(
-                                            &payload.operation_name,
-                                            "",
-                                        )
-                                        .with_query_hash(&payload.sha256)
-                                        .with_variables(variables)];
-
-                                        match self.gql_request(ops).await {
-                                            Ok(_response) => {
-                                                debug!("Successfully sent watch payload to {}", channel_name);
-                                            }
-                                            Err(e) => {
-                                                warn!("Failed to send watch payload to {}: {}", channel_name, e);
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to create watch payload for {}: {}", channel_name, e);
-                                    }
-                                }
-                            }
-                        }
-                    } else if let Some(current_id) = current_channel_id {
-                        // No better switch target: check if we can keep watching
-                        // the current channel
-                        let can_keep = match self.channels.get(&current_id) {
-                            Some(ch) => {
-                                let channel = ch.lock().await;
-                                self.can_watch(&channel)
-                            }
-                            None => false,
-                        };
-
-                        if can_keep {
-                            let channel_name = match self.channels.get(&current_id) {
-                                Some(ch) => ch.lock().await.name().to_string(),
-                                None => String::new(),
-                            };
-                            info!("Continuing to watch {}", channel_name);
-                            // Stay in the watching loop without changing state
-                            // (Python clears the state change flag here)
-                        } else {
-                            // Not watching anything and nothing to watch
-                            info!("No channels available to watch");
-                            self.print("No channels available");
-                            self.change_state(State::Idle);
-                            continue;
-                        }
-                    } else {
-                        info!("No channels available to switch to");
-                    }
-
-                    // Go back to Restart state to continue the normal cycle
-                    self.change_state(State::Restart);
-                }
-                State::Restart => {
-                    info!("State: Restart");
-                    
-                    // Get settings for channel selection (clone to avoid borrow issues)
-                    let (exclude_list, priority_list, priority_mode) = {
-                        let settings = self.settings.read();
-                        (
-                            settings.exclude().clone(),
-                            settings.priority().to_vec(),
-                            settings.priority_mode(),
-                        )
-                    };
-                    
-                    // Find the best channel to watch based on drop progress
-                    let mut channel_to_watch: Option<(i64, Arc<tokio::sync::Mutex<crate::core::channel::Channel>>)> = None;
-                    let mut best_priority = f64::MIN;
-                    
-                    {
-                        let drop_progress = {
-                            let guard = self.drop_progress.read();
-                            guard.clone()
-                        };
-                        
-                        for (channel_id, channel_arc) in &self.channels {
-                            // Use the new priority calculation with settings
-                            if let Some((id, score)) = crate::core::channel::Channel::get_watch_priority(
-                                *channel_id,
-                                &Arc::clone(channel_arc),
-                                &drop_progress,
-                                &exclude_list,
-                                &priority_list,
-                                priority_mode,
-                            ).await {
-                                if score > best_priority {
-                                    best_priority = score;
-                                    channel_to_watch = Some((id, Arc::clone(channel_arc)));
-                                }
-                            }
-                        }
-                    }
-                    
-                    if let Some((channel_id, channel_arc)) = channel_to_watch {
-                        let channel_name = {
-                            let channel = channel_arc.lock().await;
-                            channel.name().to_string()
-                        };
-                        
-                        info!("Watching channel: {} (ID: {})", channel_name, channel_id);
-                        
-                        // Store the channel we're watching for drop progress tracking
-                        self.watch(channel_id, false).await;
-                        
-                        // Send watch payload via GQL
-                        let last_sent = std::time::Instant::now();
-                        {
-                            let channel = channel_arc.lock().await;
-                            if let Some(ref stream) = channel.stream {
-                                let user_id = self.auth_state.read().user_id.unwrap_or(0);
-                                let payload = {
-                                    let stream_guard = stream.read();
-                                    stream_guard.gql_payload(user_id).await
-                                };
-                                match payload {
-                                    Ok(payload) => {
-                                        info!("Sending watch payload to channel {}", channel_name);
-                                        
-                                        let variables = payload.variables.clone().unwrap_or_else(|| serde_json::json!({}));
-                                        let ops = vec![GQLOperation::new(
-                                            &payload.operation_name,
-                                            "",
-                                        )
-                                        .with_query_hash(&payload.sha256)
-                                        .with_variables(variables)];
-                                        
-                                        match self.gql_request(ops).await {
-                                            Ok(_response) => {
-                                                debug!("Successfully sent watch payload to {}", channel_name);
-                                            }
-                                            Err(e) => {
-                                                warn!("Watch requested failed for channel: {}", channel_name);
-                                                debug!("Failed to send watch payload to {}: {}", channel_name, e);
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        warn!("Failed to create watch payload for {}: {}", channel_name, e);
-                                    }
-                                }
-                            }
-                        }
-                        
-                        // Watch loop: continue until watch interval expires or channel goes offline
-                        let interval = crate::constants::WATCH_INTERVAL_SECONDS;
-                        loop {
-                            // Check if channel is still online
-                            let is_online = {
-                                let channel = channel_arc.lock().await;
-                                channel.online()
-                            };
-                            
-                            if !is_online {
-                                info!("Channel {} went offline, stopping watch", channel_name);
-                                break;
-                            }
-                            
-                            // Wait for ~15 seconds for progress update
-                            let elapsed = last_sent.elapsed().as_secs_f64();
-                            let sleep_time = 15.0 - elapsed.min(15.0);
-                            if sleep_time > 0.0 {
-                                tokio::time::sleep(Duration::from_secs_f64(sleep_time)).await;
-                            }
-                            
-                            // Check if minute is almost done (TODO: implement gui.progress.minute_almost_done())
-                            // For now, we'll just query GQL for current drop status
-                            let current_drop_query = &self.gql_queries["CurrentDrop"];
-                            let current_drop_op = GQLOperation::new(
-                                &current_drop_query.operation_name,
-                                ""
-                            ).with_query_hash(&current_drop_query.sha256)
-                             .with_variables(serde_json::json!({
-                                 "channelID": channel_id.to_string()
-                             }));
-                            
-                            match self.gql_request(vec![current_drop_op]).await {
-                                Ok(response) => {
-                                    // Extract drop data from response
-                                    let drop_data = response.get("data")
-                                        .and_then(|d| d.get("currentUser"))
-                                        .and_then(|u| u.get("dropCurrentSession"));
-                                    
-                                    let mut handled = false;
-                                    
-                                    if let Some(drop_data) = drop_data {
-                                        let drop_id = drop_data.get("dropID").and_then(|v| v.as_str()).unwrap_or("");
-                                        let current_minutes = drop_data.get("currentMinutesWatched").and_then(|v| v.as_i64()).unwrap_or(0);
-                                        
-                                        // Get the drop from our flat drops map (Python: twitch.py:1008)
-                                        let drop_info = self.drops.get(drop_id);
-                                        
-                                        if let Some(drop_info) = drop_info {
-                                            let campaign_name = &drop_info.base.campaign_id;
-                                            let required_minutes = drop_info.required_minutes as i64;
-                                            
-                                            info!("Drop progress from GQL: {} ({}, {}/{})", 
-                                                  drop_id, campaign_name, current_minutes, required_minutes);
-                                            
-                                            // Update drop progress in memory
-                                            let mut progress_map = self.drop_progress.write();
-                                            let progress = crate::core::channel::DropProgress::new(
-                                                drop_id.to_string(),
-                                                channel_id,
-                                                current_minutes,
-                                                required_minutes,
-                                            );
-                                            
-                                            // Check if this drop just completed
-                                            let was_complete = progress_map.get(drop_id).map(|p| p.is_complete()).unwrap_or(false);
-                                            let is_now_complete = progress.is_complete();
-                                            
-                                            progress_map.insert(drop_id.to_string(), progress);
-                                            
-                                            // If drop just completed, log it and trigger channel switch
-                                            if !was_complete && is_now_complete {
-                                                info!("Drop {} completed on channel {}!", drop_id, channel_id);
-                                                // Trigger a restart to pick a new channel
-                                                self.change_state(crate::constants::State::Restart);
-                                                return Ok(());
-                                            }
-                                            
-                                            handled = true;
-                                        }
-                                    }
-                                    
-                                    // Solution 2: If GQL fails, bump minutes on active campaign
-                                    if !handled {
-                                        let channel = channel_arc.lock().await;
-                                        let active_campaign = self.get_active_campaign(Some(&channel));
-                                        
-                                        if let Some(campaign) = active_campaign {
-                                            // Python: active_campaign.bump_minutes(channel)
-                                            // This bumps minutes on all drops in the campaign
-                                            let campaign_id = campaign.id.clone();
-                                            let campaign_name = campaign.name.clone();
-                                            let game_name = campaign.game.name.clone();
-                                            
-                                            let mut bumped_any = false;
-                                            for campaign_mut in &mut self.inventory {
-                                                if campaign_mut.id == campaign_id {
-                                                    if campaign_mut.bump_minutes(&self.drops) {
-                                                        bumped_any = true;
-                                                    }
-                                                }
-                                            }
-                                            
-                                            if bumped_any {
-                                                warn!("At least one of the drops in campaign \"{}({})\" has reached the maximum extra minutes limit!", campaign_name, game_name);
-                                                self.change_state(State::ChannelSwitch);
-                                            }
-                                        } else {
-                                            debug!("No active drop could be determined");
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    debug!("Failed to query current drop: {}", e);
-                                }
-                            }
-                            
-                            // Wait for the rest of the interval
-                            let elapsed = last_sent.elapsed().as_secs_f64();
-                            let interval_f64 = interval as f64;
-                            let remaining = interval_f64 - elapsed.min(interval_f64);
-                            if remaining > 0.0 {
-                                // Use watching_restart with timeout (like Python's _watch_sleep)
-                                let restart = Arc::clone(&self.watching_restart);
-                                match tokio::time::timeout(Duration::from_secs_f64(remaining), restart.notified()).await {
-                                    Ok(_) => {
-                                        debug!("Watch restart notified, breaking watch loop");
-                                        break;
-                                    }
-                                    Err(_) => {
-                                        // Timeout expired, continue to next iteration
-                                        debug!("Watch interval expired, continuing");
-                                    }
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        
-                        info!("Watch cycle complete for channel {}", channel_name);
-                        
-                        // Clear watching channel after watch cycle
-                        self.stop_watching();
-                    } else {
-                        info!("No online channels to watch");
-                    }
-                    
-                    // Log drop progress summary
-                    {
-                        let progress_map = self.drop_progress.read();
-                        if !progress_map.is_empty() {
-                            info!("Drop progress tracking: {} drops being tracked", progress_map.len());
-                            for (drop_id, progress) in progress_map.iter() {
-                                debug!("  {}: {}/{} minutes ({}%)", 
-                                    drop_id, 
-                                    progress.current_minutes, 
-                                    progress.required_minutes,
-                                    progress.progress_percent()
-                                );
-                            }
-                        }
-                    }
-                    
-                    self.change_state(State::Idle);
-                }
-                State::Exit => {
-                    info!("State: Exit, shutting down");
-                    break;
+                    info!("Finished ChannelsFetch processing: {} channels stored, transitioning to ChannelSwitch", client.channels.len());
+                    client.change_state(State::ChannelSwitch);
                 }
             }
         }
-
-        Ok(())
     }
 
-    /// Process websocket message for stream state updates
-    pub async fn process_stream_state(&mut self, channel_id: i64, message: &serde_json::Value) -> Result<()> {
-        debug!("Processing stream state update for channel {}", channel_id);
-        
-        let msg_type = message.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        
-        // Get the channel if it exists
-        let channel_arc = match self.channels.get(&channel_id) {
-            Some(arc) => Arc::clone(arc),
-            None => {
-                debug!("Channel {} not found in channels map", channel_id);
-                return Ok(());
+    async fn switch_channel(twitch: &Arc<tokio::sync::Mutex<Self>>) -> State {
+        let channels = twitch.lock().await.channels.clone();
+        let mut candidates = Vec::with_capacity(channels.len());
+        for channel in channels.values() {
+            candidates.push(channel.lock().await.clone());
+        }
+
+        let (channel, user_id) = {
+            let client = twitch.lock().await;
+            let current = *client.watching_channel.read();
+            let watching = candidates.iter().find(|c| Some(c.id) == current);
+            let candidate = candidates
+                .iter()
+                .filter(|c| Some(c.id) != current && client.should_switch(c, watching))
+                .min_by_key(|c| client.get_priority(c));
+            let Some(channel) = candidate else {
+                if let Some(channel) = watching.filter(|c| client.can_watch(c)) {
+                    info!("Continuing to watch {}", channel.name());
+                    return State::Restart;
+                }
+                client.print("No channels available");
+                return State::Idle;
+            };
+            client.set_watching(channel.id, Some(channel.name()));
+            let user_id = client.auth_state.read().user_id.unwrap_or(0);
+            (channel, user_id)
+        };
+
+        if let Some(stream) = &channel.stream {
+            let payload = stream.read().gql_payload(user_id);
+            match payload {
+                Ok(payload) => {
+                    let op = GQLOperation::from_gql_query(&payload);
+                    if let Err(e) = Self::shared_gql_request(twitch, vec![op]).await {
+                        warn!("Failed to send watch payload to {}: {}", channel.name(), e);
+                    }
+                }
+                Err(e) => warn!(
+                    "Failed to create watch payload for {}: {}",
+                    channel.name(),
+                    e
+                ),
+            }
+        }
+        State::Restart
+    }
+
+    async fn watch_target(
+        twitch: &Arc<tokio::sync::Mutex<Self>>,
+    ) -> Option<(i64, Arc<tokio::sync::Mutex<Channel>>)> {
+        let (channels, settings, progress) = {
+            let client = twitch.lock().await;
+            if let Some(id) = *client.watching_channel.read() {
+                if let Some(channel) = client.channels.get(&id) {
+                    return Some((id, Arc::clone(channel)));
+                }
+            }
+            let settings = client.settings.read();
+            let priority = (
+                settings.exclude().clone(),
+                settings.priority().to_vec(),
+                settings.priority_mode(),
+            );
+            let progress = client.drop_progress.read().clone();
+            (client.channels.clone(), priority, progress)
+        };
+        let (exclude, priority, mode) = settings;
+        let mut best = None;
+        let mut best_priority = f64::MIN;
+        for (id, channel) in channels {
+            if let Some((_, score)) =
+                Channel::get_watch_priority(id, &channel, &progress, &exclude, &priority, mode)
+                    .await
+            {
+                if score > best_priority {
+                    best_priority = score;
+                    best = Some((id, channel));
+                }
+            }
+        }
+        best
+    }
+
+    async fn watch_loop(twitch: &Arc<tokio::sync::Mutex<Self>>) {
+        let Some((channel_id, channel_arc)) = Self::watch_target(twitch).await else {
+            info!("No online channels to watch");
+            return;
+        };
+        let timer = {
+            let client = twitch.lock().await;
+            client.set_watching(channel_id, None);
+            Arc::clone(&client.watch_timer)
+        };
+        let interval = Duration::from_secs(crate::constants::WATCH_INTERVAL_SECONDS);
+        loop {
+            let mut channel = channel_arc.lock().await.clone();
+            if !channel.online() {
+                return;
+            }
+            let last_sent = std::time::Instant::now();
+            if !channel.send_watch().await {
+                warn!("Watch request failed for channel: {}", channel.name());
+            }
+            timer.write().start_minute();
+            tokio::time::sleep(Duration::from_secs(15).saturating_sub(last_sent.elapsed())).await;
+            if timer.read().minute_almost_done() {
+                Self::refresh_watch_progress(twitch, channel_id, &channel_arc).await;
+            }
+            tokio::time::sleep(interval.saturating_sub(last_sent.elapsed())).await;
+        }
+    }
+
+    async fn refresh_watch_progress(
+        twitch: &Arc<tokio::sync::Mutex<Self>>,
+        channel_id: i64,
+        channel_arc: &Arc<tokio::sync::Mutex<Channel>>,
+    ) {
+        // Solution 1: query GQL for the currently mined drop
+        let (current_drop_query, revision) = {
+            let client = twitch.lock().await;
+            (
+                client.gql_queries["CurrentDrop"].clone(),
+                client.progress_revision,
+            )
+        };
+        let current_drop_op =
+            GQLOperation::from_persisted(&current_drop_query).with_variables(serde_json::json!({
+                "channelID": channel_id.to_string()
+            }));
+
+        let drop_data = match Self::shared_gql_request(twitch, vec![current_drop_op]).await {
+            Ok(context) => context
+                .get("data")
+                .and_then(|d| d.get("currentUser"))
+                .and_then(|u| u.get("dropCurrentSession"))
+                .cloned(),
+            Err(e) => {
+                debug!("Failed to query current drop: {}", e);
+                None
             }
         };
-        
+
+        let channel = channel_arc.lock().await.clone();
+        let mut client = twitch.lock().await;
+        if client.progress_revision == revision && client.still_watching(channel_id, channel_arc) {
+            client.apply_watch_progress(&channel, drop_data);
+        }
+    }
+
+    fn still_watching(&self, id: i64, channel: &Arc<tokio::sync::Mutex<Channel>>) -> bool {
+        *self.watching_channel.read() == Some(id)
+            && self
+                .channels
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, channel))
+    }
+
+    fn sync_campaign(&mut self, index: usize) {
+        let campaign = &self.inventory[index];
+        self.progress_revision += 1;
+        self.campaigns.insert(campaign.id.clone(), campaign.clone());
+        let mut progress = self.drop_progress.write();
+        for (id, drop) in &campaign.timed_drops {
+            self.drops.insert(id.clone(), drop.clone());
+            if let Some(entry) = progress.get_mut(id) {
+                entry.current_minutes = i64::from(drop.real_current_minutes);
+                entry.required_minutes = i64::from(drop.required_minutes);
+            }
+        }
+    }
+
+    fn prepare_claim(&mut self, drop_id: &str, event_instance: Option<&str>) -> Option<PendingClaim> {
+        let (index, campaign) = self.inventory.iter_mut().enumerate()
+            .find(|(_, campaign)| campaign.timed_drops.contains_key(drop_id))?;
+        let drop = campaign.timed_drops.get_mut(drop_id)?;
+        let instance = event_instance.or(drop.base.claim_id.as_deref())?;
+        if instance.is_empty() || drop.base.is_claimed
+            || self.pending_claims.lock().contains(drop_id)
+            || self.attempted_instances.contains(instance)
+        {
+            return None;
+        }
+        let instance = instance.to_owned();
+        let campaign_id = campaign.id.clone();
+        if event_instance.is_some() {
+            drop.base.update_claim(instance.clone());
+        }
+        let eligible = drop.base.can_claim(campaign.ends_at);
+        if event_instance.is_some() {
+            self.sync_campaign(index);
+        }
+        if !eligible {
+            return None;
+        }
+        self.attempted_instances.insert(instance.clone());
+        self.pending_claims.lock().insert(drop_id.to_owned());
+        Some(PendingClaim {
+            pending: self.pending_claims.clone(),
+            drop_id: drop_id.to_owned(),
+            instance,
+            campaign_id,
+        })
+    }
+
+    async fn claim_drop(
+        twitch: &Arc<tokio::sync::Mutex<Self>>,
+        drop_id: &str,
+        event_instance: Option<&str>,
+    ) -> Option<String> {
+        let claim = twitch.lock().await.prepare_claim(drop_id, event_instance)?;
+        match crate::core::inventory::BaseDrop::claim_instance(twitch, &claim.instance).await {
+            Ok(true) => {
+                let mut client = twitch.lock().await;
+                let index = client.inventory.iter().position(|c| c.id == claim.campaign_id)?;
+                let drop = client.inventory[index].timed_drops.get_mut(drop_id)?;
+                if drop.base.claim_id.as_deref().is_some_and(|id| id != claim.instance) {
+                    return None;
+                }
+                drop.base.update_claim(claim.instance.clone());
+                drop.base.is_claimed = true;
+                drop.real_current_minutes = drop.required_minutes;
+                drop.reset_extra_minutes();
+                client.sync_campaign(index);
+                info!("Drop claim confirmed");
+            }
+            Ok(false) => warn!("Drop claim was not confirmed"),
+            Err(err) => warn!("Drop claim failed: {err}"),
+        }
+        Some(claim.campaign_id.clone())
+    }
+
+    fn record_progress(
+        &mut self,
+        channel: &Channel,
+        drop_id: &str,
+        minutes: i64,
+    ) -> ProgressUpdate {
+        let Some((index, campaign)) = self
+            .inventory
+            .iter_mut()
+            .enumerate()
+            .find(|(_, campaign)| campaign.timed_drops.contains_key(drop_id))
+        else {
+            return ProgressUpdate::Ignored;
+        };
+        let drop = &campaign.timed_drops[drop_id];
+        if !campaign.base_can_earn(Some(channel)) || !drop.can_earn(&campaign.timed_drops) {
+            return ProgressUpdate::Ignored;
+        }
+        let required = drop.required_minutes;
+        let minutes = minutes.clamp(0, i64::from(required)) as i32;
+        let delta = minutes - drop.real_current_minutes;
+        campaign.update_real_minutes(delta);
+        let progress = DropProgress::new(
+            drop_id.to_owned(),
+            channel.id,
+            i64::from(minutes),
+            i64::from(required),
+        );
+        let previous = self
+            .drop_progress
+            .write()
+            .insert(drop_id.to_owned(), progress);
+        self.sync_campaign(index);
+
+        {
+            let mut timer = self.watch_timer.write();
+            timer.stop_minute();
+            timer.start_minute();
+        }
+        info!(
+            "Drop progress: {minutes}/{required} minutes for drop {drop_id} (channel {})",
+            channel.id
+        );
+        if minutes == required && !previous.is_some_and(|entry| entry.is_complete()) {
+            ProgressUpdate::Completed
+        } else {
+            ProgressUpdate::Recorded
+        }
+    }
+
+    fn apply_watch_progress(&mut self, channel: &Channel, drop_data: Option<serde_json::Value>) {
+        if let Some(data) = drop_data {
+            if let (Some(id), Some(minutes)) = (
+                data["dropID"].as_str(),
+                data["currentMinutesWatched"].as_i64(),
+            ) {
+                match self.record_progress(channel, id, minutes) {
+                    ProgressUpdate::Ignored => debug!(
+                        "Ignoring unrelated CurrentDrop {id} on channel {}",
+                        channel.id
+                    ),
+                    _ => return,
+                }
+            }
+        }
+
+        let Some(active) = self.get_active_campaign(Some(channel)) else {
+            debug!("No active drop could be determined");
+            return;
+        };
+        if let Some(index) = self
+            .inventory
+            .iter()
+            .position(|campaign| campaign.id == active.id)
+        {
+            let capped = self.inventory[index].bump_minutes(&active.timed_drops);
+            self.sync_campaign(index);
+            if capped {
+                warn!(
+                    "Reached the extra minutes limit for {} ({})",
+                    active.name, active.game.name
+                );
+                self.change_state(State::ChannelSwitch);
+            }
+        }
+    }
+
+    /// Process websocket message for stream state changes.
+    /// Mirrors Python's process_stream_state (twitch.py:1129-1153).
+    pub async fn process_stream_state(
+        twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
+        channel_id: i64,
+        message: &serde_json::Value,
+    ) -> Result<()> {
+        let msg_type = message.get("type").and_then(|v| v.as_str()).unwrap_or("");
+
+        let channel_arc = {
+            let client = twitch.lock().await;
+            match client.channels.get(&channel_id) {
+                Some(arc) => arc.clone(),
+                None => {
+                    error!("Stream state change for a non-existing channel: {}", channel_id);
+                    return Ok(());
+                }
+            }
+        };
+
         match msg_type {
             "viewcount" => {
-                let viewers = message.get("viewers").and_then(|v| v.as_i64()).unwrap_or(0);
-                debug!("Channel {} viewer count: {}", channel_id, viewers);
-                
-                // Update channel viewers
-                let channel = channel_arc.lock().await;
-                channel.set_viewers(viewers);
-            }
-            "stream-up" => {
-                info!("Channel {} went online", channel_id);
-                
-                // Create a Stream object from the websocket message
                 let mut channel = channel_arc.lock().await;
-                
-                // Extract stream data from the message
-                let broadcast_id = message.get("broadcast_id")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
-                
-                let viewers = message.get("viewers")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
-                
-                let title = message.get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                
-                // Extract game info
-                let game = message.get("game").and_then(|g| {
-                    let game_id = g.get("id").and_then(|v| v.as_i64())?;
-                    let game_name = g.get("name").and_then(|v| v.as_str())?;
-                    Some(crate::utils::Game::new(game_id as u64, game_name.to_string()))
-                });
-                
-                // Create a temporary Arc<RwLock<Channel>> for the Stream
-                // We'll use the channel's own twitch reference
-                let twitch_arc = Arc::clone(&channel.twitch);
-                let temp_channel = Arc::new(parking_lot::RwLock::new(
-                    crate::core::channel::Channel {
-                        twitch: twitch_arc,
-                        id: channel.id,
-                        login: channel.login.clone(),
-                        display_name: channel.display_name.clone(),
-                        spade_url: channel.spade_url.clone(),
-                        stream: None,
-                        pending_stream_up: None,
-                        acl_based: channel.acl_based,
-                    }
-                ));
-                
-                // Create the Stream
-                let stream = crate::core::channel::Stream::new(
-                    temp_channel,
-                    broadcast_id,
-                    game,
-                    viewers,
-                    title,
-                    true, // TODO: check settings.available_drops_check
-                );
-                
-                // Set the stream on the channel
-                channel.stream = Some(Arc::new(parking_lot::RwLock::new(stream)));
-                
-                info!("Created Stream object for channel {} (broadcast_id: {})", channel_id, broadcast_id);
-                
-                // Spawn delayed task to verify stream is actually online (mirrors Python's check_online)
-                channel.check_online();
+                if !channel.online() {
+                    // if it's not online for some reason, set it so
+                    channel.check_online(twitch);
+                } else {
+                    let viewers = message.get("viewers").and_then(|v| v.as_i64()).unwrap_or(0);
+                    channel.set_viewers(viewers);
+                    debug!("{} viewers: {}", channel.name(), viewers);
+                }
             }
             "stream-down" => {
-                info!("Channel {} went offline", channel_id);
-                
+                let (channel, before) = {
+                    let mut channel = channel_arc.lock().await;
+                    channel.cancel_pending_stream_up();
+                    let before = channel.stream.take();
+                    (channel.clone(), before)
+                };
+                if before.is_some() {
+                    Self::on_channel_update(twitch, &channel, before, None).await;
+                }
+            }
+            "stream-up" => {
                 let mut channel = channel_arc.lock().await;
-                channel.set_offline();
+                channel.check_online(twitch);
             }
             "commercial" => {
-                let duration = message.get("duration").and_then(|v| v.as_i64()).unwrap_or(0);
-                debug!("Channel {} commercial break: {} seconds", channel_id, duration);
+                // skip these
             }
-            _ => {
-                debug!("Unknown stream state message type: {}", msg_type);
+            other => {
+                warn!("Unknown stream state: {}", other);
             }
         }
-        
+
         Ok(())
     }
 
-    /// Process websocket message for stream updates (title, game changes)
-    pub async fn process_stream_update(&mut self, channel_id: i64, message: &serde_json::Value) -> Result<()> {
-        debug!("Processing stream update for channel {}", channel_id);
-        
+    /// Process websocket message for broadcast settings updates (title, game, tags).
+    /// Mirrors Python's process_stream_update (twitch.py:1155-1180).
+    pub async fn process_stream_update(
+        twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
+        channel_id: i64,
+        message: &serde_json::Value,
+    ) -> Result<()> {
+        let channel_arc = {
+            let client = twitch.lock().await;
+            match client.channels.get(&channel_id) {
+                Some(arc) => arc.clone(),
+                None => {
+                    error!("Broadcast settings update for a non-existing channel: {}", channel_id);
+                    return Ok(());
+                }
+            }
+        };
+
         let old_game = message.get("old_game").and_then(|v| v.as_str()).unwrap_or("");
         let new_game = message.get("game").and_then(|v| v.as_str()).unwrap_or("");
-        
-        if old_game != new_game {
-            info!("Channel {} changed game: {} -> {}", channel_id, old_game, new_game);
-        }
-        
-        // Update the channel's stream if it exists
-        let channel_arc = self.channels.get(&channel_id).cloned();
-        if let Some(channel_arc) = channel_arc {
-            let channel = channel_arc.lock().await;
-            
-            // Update stream game if present
-            if let Some(game_data) = message.get("game") {
-                if let Some(stream) = channel.stream.clone() {
-                    let mut stream_guard = stream.write();
-                    
-                    let game_id = game_data.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let game_name = game_data.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    
-                    if game_id > 0 {
-                        stream_guard.game = Some(crate::utils::Game::new(game_id as u64, game_name.to_string()));
-                        info!("Updated stream game for channel {} to {}", channel_id, game_name);
-                    }
-                }
-            }
-            
-            // Update stream title if present
-            if let Some(title) = message.get("title").and_then(|v| v.as_str()) {
-                if let Some(stream) = channel.stream.clone() {
-                    let mut stream_guard = stream.write();
-                    stream_guard.title = title.to_string();
-                    debug!("Updated stream title for channel {}", channel_id);
-                }
-            }
-        }
-        
+        let game_change = if old_game != new_game {
+            format!(", game changed: {} -> {}", old_game, new_game)
+        } else {
+            String::new()
+        };
+
+        let name = channel_arc.lock().await.name().to_string();
+        info!("Channel update from websocket: {}{}", name, game_change);
+
+        // There's no information about channel tags here, but this event is
+        // triggered when the tags change. Use check_online to introduce a delay,
+        // allowing multiple title and tag changes before we update. This
+        // eventually calls on_channel_update.
+        let mut channel = channel_arc.lock().await;
+        channel.check_online(twitch);
+
         Ok(())
     }
 
-    /// Process websocket message for drop progress and claims
-    pub async fn process_drops(&mut self, _user_id: i64, message: &serde_json::Value) -> Result<()> {
+    /// Process websocket message for drop progress and claims.
+    /// Takes the client `Arc` and acquires the twitch lock in tight scopes,
+    /// releasing it before any channel lock so the lock order is always
+    /// Channel -> Twitch (matching the watch loop) and never inverting with the
+    /// websocket handler. Mirrors Python's process_drops (twitch.py:1239).
+    pub async fn process_drops(
+        twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
+        _user_id: i64,
+        message: &serde_json::Value,
+    ) -> Result<()> {
         let msg_type = message.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        
+
         if msg_type != "drop-progress" && msg_type != "drop-claim" {
             return Ok(());
         }
-        
-        let data = message.get("data");
-        if data.is_none() {
+
+        let data = &message["data"];
+        let Some(drop_id) = data["drop_id"].as_str().filter(|id| !id.is_empty()) else {
             return Ok(());
-        }
-        let data = data.unwrap();
-        
-        let drop_id = data.get("drop_id").and_then(|v| v.as_str()).unwrap_or("");
-        
+        };
+
         if msg_type == "drop-claim" {
-            let drop_instance_id = data.get("drop_instance_id").and_then(|v| v.as_str()).unwrap_or("");
-            
-            // Find the drop in inventory and update its claim_id
-            let mut found_drop = false;
-            let mut campaign_ends_at = chrono::Utc::now();
-            
-            // Use the flat drops map for O(1) lookup (Python: twitch.py:1247)
-            if self.drops.contains_key(drop_id) {
-                // Find the campaign to get its ends_at
-                for campaign in &mut self.inventory {
-                    if campaign.timed_drops.contains_key(drop_id) {
-                        campaign_ends_at = campaign.ends_at;
-                        if let Some(campaign_drop) = campaign.timed_drops.get_mut(drop_id) {
-                            campaign_drop.base.update_claim(drop_instance_id.to_string());
-                        }
-                        found_drop = true;
-                        info!("Drop claimed: {} (instance: {})", drop_id, drop_instance_id);
-                        break;
-                    }
-                }
-            }
-            
-            if !found_drop {
-                error!("Received a drop claim ID for a non-existing drop: {}\nDrop claim ID: {}", drop_id, drop_instance_id);
+            let Some(instance) = data["drop_instance_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+            else {
                 return Ok(());
-            }
-            
+            };
+            let Some(campaign_id) = Self::claim_drop(twitch, drop_id, Some(instance)).await else {
+                return Ok(());
+            };
+
             // Re-fetch current drop via GQL to check if next drop is available
             // Python waits 4 seconds before starting the loop
             tokio::time::sleep(Duration::from_secs(4)).await;
-            
-            // Get the channel we're watching
+
+            // Get the channel we're watching (watching_channel is an inner lock,
+            // independent of the twitch mutex).
             let watching_channel_id = {
-                let watching = self.watching_channel.read();
+                let client = twitch.lock().await;
+                let watching = client.watching_channel.read();
                 *watching
             };
-            
+
             if let Some(channel_id) = watching_channel_id {
                 let mut attempts = 0;
                 let max_attempts = 8;
-                
+
                 while attempts < max_attempts {
                     attempts += 1;
-                    
-                    // Fetch current drop with channelID variable
-                    let current_drop_query = &self.gql_queries["CurrentDrop"];
-                    let current_drop_op = GQLOperation::new(
-                        &current_drop_query.operation_name,
-                        ""
-                    ).with_query_hash(&current_drop_query.sha256)
-                    .with_variables(serde_json::json!({
-                        "channelID": channel_id.to_string()
-                    }));
-                    
-                    let response = self.gql_request(vec![current_drop_op]).await?;
-                    
+
+                    // Build the operation under a short twitch lock, then release
+                    // it before the (awaited) gql_request.
+                    let current_drop_op = {
+                        let client = twitch.lock().await;
+                        let current_drop_query = &client.gql_queries["CurrentDrop"];
+                        GQLOperation::new(
+                            &current_drop_query.operation_name,
+                            ""
+                        ).with_query_hash(&current_drop_query.sha256)
+                        .with_variables(serde_json::json!({
+                            "channelID": channel_id.to_string()
+                        }))
+                    };
+
+                    let response = Self::shared_gql_request(twitch, vec![current_drop_op]).await?;
+
                     if let Some(current_drop) = response.get("data").and_then(|d| d.get("currentUser"))
                         .and_then(|u| u.get("dropCurrentSession")) {
                         // Check if the drop ID changed (new drop available)
@@ -2937,126 +2952,118 @@ impl TwitchClient {
                             break;
                         }
                     }
-                    
+
                     // Wait 2 seconds before next attempt (Python uses 2s, not 4s)
                     if attempts < max_attempts {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
-                
+
                 if attempts >= max_attempts {
                     info!("No more drops available after {} attempts", max_attempts);
                 }
             }
-            
+
             // Check if the campaign we just claimed from can still earn on this channel
             // Python: if campaign.can_earn(watching_channel) → restart_watching, else → INVENTORY_FETCH
             let watching_channel_id = {
-                let watching = self.watching_channel.read();
+                let client = twitch.lock().await;
+                let watching = client.watching_channel.read();
                 *watching
             };
-            
+
             if let Some(channel_id) = watching_channel_id {
-                if let Some(channel_arc) = self.channels.get(&channel_id) {
-                    let channel = channel_arc.lock().await;
-                    
+                // Clone the channel Arc under a short twitch lock, then release
+                // the twitch lock before taking the channel lock (Channel -> Twitch).
+                let channel_arc = {
+                    let client = twitch.lock().await;
+                    client.channels.get(&channel_id).cloned()
+                };
+
+                if let Some(channel_arc) = channel_arc {
+                    let channel = channel_arc.lock().await.clone();
+
                     // Find the campaign we just claimed from and check if it can still earn
-                    let campaign = self.inventory.iter().find(|c| c.ends_at == campaign_ends_at);
-                    
-                    let can_earn = campaign
-                        .map(|c| c.can_earn_channel(&channel, false))
-                        .unwrap_or(false);
-                    
+                    let can_earn = {
+                        let client = twitch.lock().await;
+                        client.inventory.iter()
+                            .find(|c| c.id == campaign_id)
+                            .map(|c| c.can_earn_channel(&channel, false))
+                            .unwrap_or(false)
+                    };
+
                     if can_earn {
                         debug!("Can still earn on channel {}, restarting watching", channel_id);
-                        self.restart_watching();
+                        twitch.lock().await.restart_watching();
                     } else {
                         debug!("Cannot earn on channel {} anymore, refetching inventory", channel_id);
-                        self.change_state(crate::constants::State::InventoryFetch);
+                        twitch.lock().await.change_state(crate::constants::State::InventoryFetch);
                     }
                 } else {
                     // Channel no longer exists, refetch inventory
                     debug!("Watching channel {} no longer exists, refetching inventory", channel_id);
-                    self.change_state(crate::constants::State::InventoryFetch);
+                    twitch.lock().await.change_state(crate::constants::State::InventoryFetch);
                 }
             } else {
                 // Not watching any channel, refetch inventory
                 debug!("Not watching any channel after drop claim, refetching inventory");
-                self.change_state(crate::constants::State::InventoryFetch);
+                twitch.lock().await.change_state(crate::constants::State::InventoryFetch);
             }
-            
-        } else if msg_type == "drop-progress" {
-            let current_minutes = data.get("current_progress_min").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let required_minutes = data.get("required_progress_min").and_then(|v| v.as_i64()).unwrap_or(0);
-            
-            // Get the channel we're currently watching for the can_earn check
-            let watching_channel_id = {
-                let watching = self.watching_channel.read();
-                *watching
+
+        } else {
+            let Some(minutes) = data["current_progress_min"].as_i64() else {
+                return Ok(());
             };
-            
-            for campaign in &mut self.inventory {
-                // Clone timed_drops to avoid borrow conflict
-                let timed_drops_clone = campaign.timed_drops.clone();
-                // Clone campaign to avoid borrow conflict when checking can_earn
-                let campaign_clone = campaign.clone();
-                if let Some(drop) = campaign.timed_drops.get_mut(drop_id) {
-                    // Python: if drop.can_earn(channel): drop.update_minutes(current_progress_min)
-                    // Check if we can still earn on the watching channel
-                    let can_earn = if let Some(ch_id) = watching_channel_id {
-                        if let Some(channel_arc) = self.channels.get(&ch_id) {
-                            let channel = channel_arc.blocking_lock();
-                            campaign_clone.can_earn(Some(&channel))
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
-                    
-                    if can_earn {
-                        drop.update_minutes(current_minutes, &timed_drops_clone);
-                    }
-                    break;
-                }
+            let channel = {
+                let client = twitch.lock().await;
+                let id = *client.watching_channel.read();
+                id.and_then(|id| client.channels.get(&id).cloned())
+            };
+            let Some(channel) = channel else {
+                return Ok(());
+            };
+            let snapshot = channel.lock().await.clone();
+            let mut client = twitch.lock().await;
+            if !client.still_watching(snapshot.id, &channel) {
+                return Ok(());
             }
-            
-            if let Some(channel_id) = watching_channel_id {
-                info!("Drop progress: {}/{} minutes for drop {} (channel {})", current_minutes, required_minutes, drop_id, channel_id);
-                
-                // Update drop progress in memory
-                let mut progress_map = self.drop_progress.write();
-                let progress = crate::core::channel::DropProgress::new(
-                    drop_id.to_string(),
-                    channel_id,
-                    current_minutes as i64,
-                    required_minutes,
-                );
-                
-                // Check if this drop just completed
-                let was_complete = progress_map.get(drop_id).map(|p| p.is_complete()).unwrap_or(false);
-                let is_now_complete = progress.is_complete();
-                
-                progress_map.insert(drop_id.to_string(), progress);
-                debug!("Updated drop progress tracking for {}", drop_id);
-                
-                // If drop just completed, log it and trigger channel switch
-                if !was_complete && is_now_complete {
-                    info!("Drop {} completed on channel {}!", drop_id, channel_id);
-                    // Trigger a restart to pick a new channel
-                    self.change_state(crate::constants::State::Restart);
-                }
-            } else {
-                debug!("Received drop progress for {} but not watching any channel", drop_id);
+            if let ProgressUpdate::Completed = client.record_progress(&snapshot, drop_id, minutes) {
+                info!("Drop {drop_id} completed on channel {}", snapshot.id);
+                client.stop_watching();
+                client.change_state(State::Restart);
             }
         }
-        
+        Ok(())
+    }
+
+    pub(super) async fn process_notifications(
+        twitch: &Arc<tokio::sync::Mutex<Self>>,
+        message: &serde_json::Value,
+    ) -> Result<()> {
+        let notification = &message["data"]["notification"];
+        if message["type"] != "create-notification" || !matches!(
+            notification["type"].as_str(),
+            Some("user_drop_reward_reminder_notification" | "quests_viewer_reward_campaign_earned_emote")
+        ) {
+            return Ok(());
+        }
+        let Some(id) = notification["id"].as_str().filter(|id| !id.is_empty()) else {
+            return Ok(());
+        };
+        let operation = {
+            let client = twitch.lock().await;
+            client.change_state(State::InventoryFetch);
+            GQLOperation::from_persisted(&client.gql_queries["NotificationsDelete"])
+                .with_variables(serde_json::json!({"input": {"id": id}}))
+        };
+        Self::shared_gql_request(twitch, vec![operation]).await?;
         Ok(())
     }
 
     /// Shutdown and cleanup
     pub async fn shutdown(&mut self) -> Result<()> {
         info!("Shutting down Twitch client");
+        self.websocket.lock().await.stop(true).await?;
 
         // Save cookies from tracking store
         let cookie_storage = crate::core::cookies::CookieStorage::new(self.cookies_path.clone());
@@ -3091,3 +3098,224 @@ impl Clone for AuthState {
         }
     }
 }
+/// Render a `drops_enabled` flag the way `on_channel_update` does in Python.
+fn drops_flag(enabled: bool) -> &'static str {
+    if enabled { "✔" } else { "❌" }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use crate::constants::PriorityMode;
+    use crate::core::channel::Stream;
+    use crate::settings::Settings;
+    use tokio::sync::Mutex;
+    use tokio::time::timeout;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn client(state: State) -> Arc<Mutex<TwitchClient>> {
+        let mut settings = Settings::load();
+        settings.set_exclude(Default::default());
+        settings.set_priority_mode(PriorityMode::EndingSoonest);
+        let client = TwitchClient::new("cookies-test-unused".into(), settings);
+        client.change_state(state);
+        Arc::new(Mutex::new(client))
+    }
+
+    #[tokio::test]
+    async fn websocket_topics_follow_channel_limit() {
+        use crate::constants::MAX_CHANNELS;
+
+        let twitch = client(State::ChannelsFetch);
+        let mut client = twitch.lock().await;
+        client.wanted_games.push(crate::utils::Game {
+            id: 1,
+            name: "test".into(),
+            slug: None,
+        });
+        for id in 0..=MAX_CHANNELS as i64 {
+            let ch = Channel::new(twitch.clone(), id, format!("ch{id}"), None, id != 0);
+            client.channels.insert(id, Arc::new(Mutex::new(ch)));
+        }
+        let stale = WebsocketTopic::Channel {
+            topic_type: "StreamState".into(),
+            channel_id: 0,
+        };
+        client.websocket.lock().await
+            .add_topics([stale.clone()].into())
+            .unwrap();
+        drop(client);
+        TwitchClient::advance_to_wait(&twitch).await.unwrap();
+        let client = twitch.lock().await;
+        assert_eq!(client.channels.len(), MAX_CHANNELS);
+        assert!(!client.channels.contains_key(&0));
+        let pool = client.websocket.lock().await;
+        let key = stale.to_string();
+        assert!(pool.websockets.iter().all(|ws| !ws.topics.contains_key(&key)));
+        let total: usize = pool.websockets.iter().map(|ws| ws.topics.len()).sum();
+        assert_eq!(total, MAX_CHANNELS * 2);
+    }
+
+    #[tokio::test]
+    async fn idle_allows_client_to_close() {
+        let twitch = client(State::Idle);
+        let close = async {
+            tokio::task::yield_now().await;
+            twitch.lock().await.close();
+        };
+        timeout(Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(TwitchClient::run_states(&twitch), close);
+            result.unwrap();
+        })
+        .await
+        .expect("idle held the client while waiting to be woken");
+    }
+
+    #[tokio::test]
+    async fn switch_can_revisit_the_current_channel() {
+        let twitch = client(State::ChannelSwitch);
+        let channel = Channel::new(Arc::clone(&twitch), 1, "offline".into(), None, false);
+        let changed = {
+            let mut client = twitch.lock().await;
+            client.channels.insert(1, Arc::new(Mutex::new(channel)));
+            *client.watching_channel.write() = Some(1);
+            Arc::clone(&client.state_change)
+        };
+        let idle = changed.notified();
+        let close = async {
+            idle.await;
+            let client = twitch.lock().await;
+            assert_eq!(client.state(), State::Idle);
+            assert_eq!(*client.watching_channel.read(), None);
+            client.close();
+        };
+        timeout(Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(TwitchClient::run_states(&twitch), close);
+            result.unwrap();
+        })
+        .await
+        .expect("channel switch locked the watched channel twice");
+    }
+
+    #[tokio::test]
+    async fn switching_releases_client_before_waiting_for_busy_channel() {
+        let twitch = client(State::ChannelSwitch);
+        let channel = Arc::new(Mutex::new(Channel::new(
+            Arc::clone(&twitch),
+            1,
+            "busy".into(),
+            None,
+            false,
+        )));
+        twitch.lock().await.channels.insert(1, Arc::clone(&channel));
+        let busy = channel.lock().await;
+        let update = async {
+            tokio::task::yield_now().await;
+            twitch.lock().await.close();
+            drop(busy);
+        };
+        timeout(Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(TwitchClient::run_states(&twitch), update);
+            result.unwrap();
+        })
+        .await
+        .expect("switch held the client while a channel update needed it");
+    }
+
+    #[tokio::test]
+    async fn watch_allows_updates_and_exit_during_chunk_request() {
+        watch_with_delayed_chunk(false).await;
+    }
+
+    #[tokio::test]
+    async fn watch_resumes_the_selected_channel_after_wakeup() {
+        watch_with_delayed_chunk(true).await;
+    }
+
+    async fn watch_with_delayed_chunk(selected: bool) {
+        let server = MockServer::start().await;
+        let head = Arc::new(Notify::new());
+        let received = Arc::clone(&head);
+        Mock::given(method("GET"))
+            .and(path("/playlist"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(format!("{}/chunk", server.uri())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(path("/chunk"))
+            .respond_with(move |_: &wiremock::Request| {
+                received.notify_one();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(10))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let twitch = client(State::Restart);
+        let mut channel = Channel::new(Arc::clone(&twitch), 1, "online".into(), None, false);
+        let mut stream = Stream::new(
+            Arc::new(RwLock::new(channel.clone())),
+            1,
+            None,
+            1,
+            "test".into(),
+            true,
+        );
+        stream.stream_url = Some(format!("{}/playlist", server.uri()));
+        channel.set_stream(stream);
+        let channel = Arc::new(Mutex::new(channel));
+        twitch.lock().await.channels.insert(1, Arc::clone(&channel));
+        if selected {
+            let client = twitch.lock().await;
+            client
+                .settings
+                .write()
+                .set_priority_mode(PriorityMode::PriorityOnly);
+            client.settings.write().set_priority(vec!["Game 1".into()]);
+            client.set_watching(1, None);
+        }
+
+        let close = async {
+            head.notified().await;
+            let client = twitch.lock().await;
+            assert_eq!(*client.watching_channel.read(), Some(1));
+            assert!(channel.try_lock().is_ok());
+            client.close();
+        };
+        timeout(Duration::from_secs(2), async {
+            let (result, ()) = tokio::join!(TwitchClient::run_states(&twitch), close);
+            result.unwrap();
+        })
+        .await
+        .expect("watch held the client or channel across a request");
+        assert_eq!(twitch.lock().await.state(), State::Exit);
+    }
+
+    #[tokio::test]
+    async fn maintenance_releases_client_while_sleeping() {
+        let twitch = client(State::Idle);
+        let task = {
+            let mut client = twitch.lock().await;
+            client.set_self_arc(Arc::clone(&twitch)).await;
+            client.start_maintenance_task().await;
+            client.mnt_task.take().unwrap()
+        };
+        tokio::task::yield_now().await;
+        let available = twitch.try_lock().is_ok();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let client = twitch.lock().await;
+        client.self_arc.write().await.take();
+        assert!(available, "maintenance kept the client locked during sleep");
+    }
+}
+
+#[cfg(test)]
+pub(super) mod drop_tests;
+
+#[cfg(test)]
+mod gql_tests;

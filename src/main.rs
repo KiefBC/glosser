@@ -137,8 +137,10 @@ async fn cmd_inventory(cookies_path: PathBuf) -> Result<()> {
         return Ok(());
     }
 
-    match lock.fetch_inventory().await {
+    drop(lock);
+    match core::twitch::TwitchClient::refresh_inventory(&twitch).await {
         Ok(()) => {
+            let lock = twitch.lock().await;
             println!("Inventory fetched");
             println!("  Campaigns: {}", lock.inventory.len());
             println!();
@@ -170,11 +172,13 @@ async fn cmd_channels(cookies_path: PathBuf, limit: usize) -> Result<()> {
         return Ok(());
     }
 
-    if let Err(e) = lock.fetch_inventory().await {
+    drop(lock);
+    if let Err(e) = core::twitch::TwitchClient::refresh_inventory(&twitch).await {
         println!("Failed to fetch inventory: {}", e);
         return Ok(());
     }
 
+    let mut lock = twitch.lock().await;
     let campaign_count = lock.inventory.len();
     println!("  Inventory: {} campaigns", campaign_count);
 
@@ -211,10 +215,9 @@ async fn cmd_run(cookies_path: PathBuf) -> Result<()> {
     info!("Starting Twitch Drops Miner (Rust edition)");
 
     let twitch = make_client(cookies_path).await?;
-    let mut lock = twitch.lock().await;
 
     info!("Starting TwitchClient run loop...");
-    if let Err(e) = lock.run().await {
+    if let Err(e) = core::twitch::TwitchClient::run(&twitch).await {
         error!("TwitchClient run error: {}", e);
     }
 

@@ -41,6 +41,52 @@ fn test_game_is_special() {
     assert!(!normal.is_special());
 }
 
+// `Game` identity is the id alone, mirroring Python's `Game.__eq__`
+// (reference_app/utils.py:436-439) and `__hash__`, which use only `id`.
+// `name` and `slug` are display/API fields that differ between sources for the
+// same game, so a derived all-fields `PartialEq` would make
+// `wanted_games.contains(..)` and `get_priority` silently miss matches.
+#[test]
+fn test_game_equality_ignores_name_and_slug() {
+    let a = Game::new(51620, "World of Warcraft".to_string());
+    let b = Game::new(
+        51620,
+        "WoW".to_string(),
+    );
+    assert_eq!(a, b, "same id must be equal regardless of name");
+}
+
+#[test]
+fn test_game_equality_ignores_presence_of_slug() {
+    let with_slug = Game {
+        id: 51620,
+        name: "Same Game".to_string(),
+        slug: Some("same-game".to_string()),
+    };
+    let without_slug = Game::new(51620, "Same Game".to_string());
+    assert_eq!(with_slug, without_slug);
+}
+
+#[test]
+fn test_game_inequality_when_ids_differ() {
+    let a = Game::new(1, "Shared Name".to_string());
+    let b = Game::new(2, "Shared Name".to_string());
+    assert_ne!(a, b, "different ids must not be equal even with same name");
+}
+
+#[test]
+fn test_game_hash_matches_equality() {
+    // `deduplicate` and any HashSet use rely on equal values hashing equal.
+    use std::collections::HashSet;
+    let a = Game::new(51620, "One".to_string());
+    let b = Game::new(51620, "Two".to_string());
+
+    let mut set = HashSet::new();
+    assert!(set.insert(a.clone()));
+    assert!(!set.insert(b), "equal-by-id games must collide in a HashSet");
+    assert_eq!(set.len(), 1);
+}
+
 #[test]
 fn test_game_from_json_numeric_id() {
     let data = json!({

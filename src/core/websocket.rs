@@ -1,620 +1,463 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::{SinkExt, StreamExt};
 use parking_lot::RwLock;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::Notify;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
-use tracing::{debug, error, info, warn};
+use std::fmt;
+use std::sync::{Arc, LazyLock, Weak};
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::{oneshot, watch, Mutex, Notify};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{sleep, sleep_until, timeout, Instant};
+use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tracing::{info, warn};
 
-use crate::constants::{MAX_WEBSOCKETS, WS_TOPICS_LIMIT, PING_INTERVAL_MINUTES, PING_TIMEOUT_SECONDS};
+use super::twitch::{AuthState, TwitchClient};
+use crate::constants::{
+    websocket_topics, MAX_WEBSOCKETS, PING_INTERVAL_MINUTES, PING_TIMEOUT_SECONDS, WS_TOPICS_LIMIT,
+};
 use crate::errors::MinerError;
-use crate::utils::{create_nonce, CHARS_ASCII, ExponentialBackoff};
+use crate::utils::{create_nonce, ExponentialBackoff, CHARS_ASCII};
 
-/// WebSocket topic representation
+type Topics = HashMap<String, WebsocketTopic>;
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+const ENDPOINT: &str = "wss://pubsub-edge.twitch.tv/v1";
+const PONG_TIMEOUT: Duration = Duration::from_secs(PING_TIMEOUT_SECONDS);
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WebsocketTopic {
-    User {
-        topic_type: String,
-        user_id: i64,
-    },
-    Channel {
-        topic_type: String,
-        channel_id: i64,
-    },
+    User { topic_type: String, user_id: i64 },
+    Channel { topic_type: String, channel_id: i64 },
+}
+
+impl fmt::Display for WebsocketTopic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        type Names = HashMap<&'static str, HashMap<&'static str, &'static str>>;
+        static NAMES: LazyLock<Names> = LazyLock::new(websocket_topics::topics);
+        let (category, name, id) = match self {
+            Self::User {
+                topic_type,
+                user_id,
+            } => ("User", topic_type, user_id),
+            Self::Channel {
+                topic_type,
+                channel_id,
+            } => ("Channel", topic_type, channel_id),
+        };
+        write!(f, "{}.{id}", NAMES[category][name.as_str()])
+    }
 }
 
 impl WebsocketTopic {
-    pub fn to_string(&self) -> String {
-        match self {
-            WebsocketTopic::User { topic_type, user_id } => {
-                format!("user.{}.{}", topic_type, user_id)
-            }
-            WebsocketTopic::Channel { topic_type, channel_id } => {
-                format!("channel.{}.{}", topic_type, channel_id)
-            }
-        }
+    pub(super) fn for_channel(channel_id: i64) -> [Self; 2] {
+        ["StreamState", "StreamUpdate"].map(|name| Self::Channel {
+            topic_type: name.to_owned(),
+            channel_id,
+        })
     }
-    
-    pub fn conditions(&self) -> serde_json::Value {
+
+    async fn dispatch(self, twitch: Arc<Mutex<TwitchClient>>, payload: Value) -> Result<()> {
         match self {
-            WebsocketTopic::User { topic_type, user_id } => {
-                serde_json::json!({
-                    topic_type: {
-                        "user_id": user_id.to_string()
-                    }
-                })
-            }
-            WebsocketTopic::Channel { topic_type, channel_id } => {
-                serde_json::json!({
-                    topic_type: {
-                        "channel_id": channel_id.to_string()
-                    }
-                })
-            }
+            Self::User {
+                topic_type,
+                user_id,
+            } => match topic_type.as_str() {
+                "Drops" => TwitchClient::process_drops(&twitch, user_id, &payload).await,
+                "Notifications" => TwitchClient::process_notifications(&twitch, &payload).await,
+                _ => Ok(()),
+            },
+            Self::Channel {
+                topic_type,
+                channel_id,
+            } => match topic_type.as_str() {
+                "StreamState" => {
+                    TwitchClient::process_stream_state(&twitch, channel_id, &payload).await
+                }
+                "StreamUpdate" => {
+                    TwitchClient::process_stream_update(&twitch, channel_id, &payload).await
+                }
+                _ => Ok(()),
+            },
         }
     }
 }
 
-/// Individual WebSocket connection
+struct Worker {
+    topics: watch::Sender<Topics>,
+    connected: watch::Receiver<bool>,
+    reconnect: Arc<Notify>,
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
 pub struct Websocket {
     pub idx: usize,
-    pub ws: Option<Arc<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>>,
-    pub topics: HashMap<String, WebsocketTopic>,
-    pub submitted: HashSet<String>,
-    pub connected: Arc<Notify>,
-    pub closed: Arc<AtomicBool>,
-    pub reconnect_requested: Arc<AtomicBool>,
-    pub topics_changed: Arc<AtomicBool>,
-    pub next_ping: Instant,
-    pub max_pong: Instant,
-    pub handle_task: Option<tokio::task::JoinHandle<()>>,
-    pub twitch: Option<Arc<tokio::sync::Mutex<super::twitch::TwitchClient>>>,
+    pub topics: Topics,
+    worker: Option<Worker>,
 }
 
 impl Websocket {
     pub fn new(idx: usize) -> Self {
-        let now = Instant::now();
         Self {
             idx,
-            ws: None,
-            topics: HashMap::new(),
-            submitted: HashSet::new(),
-            connected: Arc::new(Notify::new()),
-            closed: Arc::new(AtomicBool::new(false)),
-            reconnect_requested: Arc::new(AtomicBool::new(false)),
-            topics_changed: Arc::new(AtomicBool::new(false)),
-            next_ping: now,
-            max_pong: now + Duration::from_secs(PING_TIMEOUT_SECONDS),
-            handle_task: None,
-            twitch: None,
+            topics: Topics::new(),
+            worker: None,
         }
     }
 
     pub fn is_connected(&self) -> bool {
-        self.ws.is_some()
+        self.worker
+            .as_ref()
+            .is_some_and(|w| !w.task.is_finished() && *w.connected.borrow())
     }
 
-    pub async fn wait_until_connected(&self) {
-        if !self.is_connected() {
-            self.connected.notified().await;
-        }
-    }
-
-    pub fn request_reconnect(&mut self) {
-        self.next_ping = Instant::now();
-        self.reconnect_requested.store(true, Ordering::SeqCst);
-    }
-
-    pub async fn start(&mut self) -> Result<()> {
-        self.start_nowait();
-        self.wait_until_connected().await;
+    pub async fn wait_until_connected(&self) -> Result<()> {
+        let worker = self.worker.as_ref().context("Websocket not started")?;
+        let mut connected = worker.connected.clone();
+        connected.wait_for(|connected| *connected).await?;
         Ok(())
     }
 
-    pub fn start_nowait(&mut self) {
-        if self.handle_task.is_none() {
-            let mut ws = WebsocketHandle {
-                idx: self.idx,
-                ws: None,
-                topics: Arc::new(RwLock::new(HashMap::new())),
-                submitted: Arc::new(RwLock::new(HashSet::new())),
-                connected: Arc::clone(&self.connected),
-                closed: Arc::clone(&self.closed),
-                reconnect_requested: Arc::clone(&self.reconnect_requested),
-                topics_changed: Arc::clone(&self.topics_changed),
-                next_ping: Arc::new(RwLock::new(self.next_ping)),
-                max_pong: Arc::new(RwLock::new(self.max_pong)),
-                twitch: self.twitch.clone(),
-            };
-
-            self.handle_task = Some(tokio::spawn(async move {
-                if let Err(e) = ws.handle().await {
-                    error!("Websocket[{}] error: {}", ws.idx, e);
-                }
-            }));
+    pub fn request_reconnect(&self) {
+        if let Some(worker) = &self.worker {
+            worker.reconnect.notify_one();
         }
+    }
+
+    fn start_nowait(
+        &mut self,
+        endpoint: &str,
+        twitch: Weak<Mutex<TwitchClient>>,
+        auth: Arc<RwLock<AuthState>>,
+    ) {
+        if self.worker.as_ref().is_some_and(|w| !w.task.is_finished()) {
+            return;
+        }
+
+        let (topics, updates) = watch::channel(self.topics.clone());
+        let (status, connected) = watch::channel(false);
+        let (stop, shutdown) = oneshot::channel();
+        let reconnect = Arc::new(Notify::new());
+        let connection = Connection {
+            idx: self.idx,
+            endpoint: endpoint.to_owned(),
+            twitch,
+            auth,
+            topics: updates,
+            connected: status,
+            reconnect: reconnect.clone(),
+            handlers: JoinSet::new(),
+        };
+        self.worker = Some(Worker {
+            topics,
+            connected,
+            stop,
+            reconnect,
+            task: tokio::spawn(connection.run(shutdown)),
+        });
     }
 
     pub async fn stop(&mut self, remove: bool) -> Result<()> {
-        if let Some(handle) = self.handle_task.take() {
-            handle.abort();
-        }
-
         if remove {
             self.topics.clear();
-            self.submitted.clear();
-            self.topics_changed.store(true, Ordering::SeqCst);
         }
-
-        self.ws = None;
-        self.closed.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.stop.send(());
+            worker.task.await?;
+        }
         Ok(())
     }
 
-    pub fn add_topics(&mut self, topics: HashSet<WebsocketTopic>) -> HashSet<WebsocketTopic> {
-        let mut remaining = topics;
-        let mut changed = false;
+    fn publish(&self) {
+        if let Some(worker) = &self.worker {
+            worker.topics.send_replace(self.topics.clone());
+        }
+    }
 
-        while !remaining.is_empty() && self.topics.len() < WS_TOPICS_LIMIT {
-            if let Some(topic) = remaining.iter().next().cloned() {
-                remaining.remove(&topic);
-                let key = topic.to_string();
-                self.topics.insert(key.clone(), topic);
-                changed = true;
+    pub fn add_topics(&mut self, mut topics: HashSet<WebsocketTopic>) -> HashSet<WebsocketTopic> {
+        let before = self.topics.len();
+        topics.retain(|topic| {
+            if self.topics.len() == WS_TOPICS_LIMIT {
+                return true;
             }
+            self.topics.insert(topic.to_string(), topic.clone());
+            false
+        });
+        if before != self.topics.len() {
+            self.publish();
         }
-
-        if changed {
-            self.topics_changed.store(true, Ordering::SeqCst);
-        }
-
-        remaining
+        topics
     }
 
     pub fn remove_topics(&mut self, topics: &HashSet<String>) {
-        let mut changed = false;
-        for topic in topics {
-            if self.topics.remove(topic).is_some() {
-                changed = true;
-            }
+        let before = self.topics.len();
+        self.topics.retain(|key, _| !topics.contains(key));
+        if before != self.topics.len() {
+            self.publish();
         }
-        if changed {
-            self.topics_changed.store(true, Ordering::SeqCst);
-        }
-    }
-
-    pub async fn send(&self, message: serde_json::Value) -> Result<()> {
-        if self.ws.is_some() {
-            let mut msg = message.clone();
-            if msg.get("type").and_then(|v| v.as_str()) != Some("PING") {
-                let nonce = create_nonce(CHARS_ASCII, 30);
-                if let Some(obj) = msg.as_object_mut() {
-                    obj.insert("nonce".to_string(), serde_json::Value::String(nonce));
-                }
-            }
-
-            let json = serde_json::to_string(&msg)?;
-            // Send through the websocket
-            debug!("Websocket[{}] sent: {}", self.idx, json);
-        }
-        Ok(())
     }
 }
 
-/// Helper struct for websocket handling task
-struct WebsocketHandle {
+struct Connection {
     idx: usize,
-    ws: Option<Arc<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>>,
-    topics: Arc<RwLock<HashMap<String, WebsocketTopic>>>,
-    submitted: Arc<RwLock<HashSet<String>>>,
-    connected: Arc<Notify>,
-    closed: Arc<AtomicBool>,
-    reconnect_requested: Arc<AtomicBool>,
-    topics_changed: Arc<AtomicBool>,
-    next_ping: Arc<RwLock<Instant>>,
-    max_pong: Arc<RwLock<Instant>>,
-    twitch: Option<Arc<tokio::sync::Mutex<super::twitch::TwitchClient>>>,
+    endpoint: String,
+    twitch: Weak<Mutex<TwitchClient>>,
+    auth: Arc<RwLock<AuthState>>,
+    topics: watch::Receiver<Topics>,
+    connected: watch::Sender<bool>,
+    reconnect: Arc<Notify>,
+    handlers: JoinSet<()>,
 }
 
-impl WebsocketHandle {
-    async fn handle(&mut self) -> Result<()> {
-        info!("Websocket[{}] connecting...", self.idx);
+impl Connection {
+    async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+        let mut backoff = ExponentialBackoff::new(2.0, 0.1, 0.0, 180.0);
+        loop {
+            let attempt = tokio::select! {
+                _ = &mut stop => break,
+                result = timeout(Duration::from_secs(30), connect_async(self.endpoint.as_str())) => result,
+            };
+            match attempt {
+                Ok(Ok((mut socket, _))) => {
+                    info!("Websocket[{}] connected", self.idx);
+                    backoff.reset();
+                    self.connected.send_replace(true);
+                    let result = tokio::select! {
+                        _ = &mut stop => None,
+                        result = self.session(&mut socket) => Some(result),
+                    };
+                    self.connected.send_replace(false);
+                    let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
+                    match result {
+                        None => break,
+                        Some(Ok(())) => continue,
+                        Some(Err(err)) => warn!("Websocket[{}] disconnected: {err}", self.idx),
+                    }
+                }
+                Ok(Err(err)) => warn!("Websocket[{}] connection failed: {err}", self.idx),
+                Err(_) => warn!("Websocket[{}] connection timed out", self.idx),
+            }
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = sleep(Duration::from_secs_f64(backoff.next_delay())) => {}
+            }
+        }
+        self.handlers.shutdown().await;
+    }
 
-        let url = "wss://pubsub-edge.twitch.tv/v1";
-        let mut backoff = ExponentialBackoff::new(1.0, 0.2, 0.5, 180.0);
+    async fn session(&mut self, socket: &mut Socket) -> Result<()> {
+        let mut submitted = HashSet::new();
+        let interval = Duration::from_secs(PING_INTERVAL_MINUTES * 60);
+        Self::send(socket, json!({"type": "PING"})).await?;
+        let mut next_ping = Instant::now() + interval;
+        let mut deadline = Some(Instant::now() + PONG_TIMEOUT);
+        self.subscribe(socket, &mut submitted).await?;
 
         loop {
-            // Try to connect
-            match connect_async(url).await {
-                Ok((ws_stream, _)) => {
-                    info!("Websocket[{}] connected", self.idx);
-                    self.ws = Some(Arc::new(ws_stream));
-                    self.connected.notify_waiters();
-
-                    // Reset backoff
-                    backoff.reset();
-
-                    // Main message loop
-                    if let Err(e) = self.message_loop().await {
-                        warn!("Websocket[{}] message loop error: {}", self.idx, e);
-                    }
-
-                    // Clear connection
-                    self.ws = None;
-                    self.submitted.write().clear();
-                    self.topics_changed.store(true, Ordering::SeqCst);
-
-                    // Check if we should reconnect
-                    if self.closed.load(Ordering::SeqCst) {
-                        info!("Websocket[{}] stopped", self.idx);
+            tokio::select! {
+                _ = self.reconnect.notified() => return Ok(()),
+                _ = sleep_until(deadline.unwrap_or(next_ping)) => {
+                    if deadline.is_some() {
+                        warn!("Websocket[{}] PONG timed out", self.idx);
                         return Ok(());
                     }
-
-                    info!("Websocket[{}] reconnecting...", self.idx);
+                    Self::send(socket, json!({"type": "PING"})).await?;
+                    next_ping = Instant::now() + interval;
+                    deadline = Some(Instant::now() + PONG_TIMEOUT);
                 }
-                Err(e) => {
-                    let delay = backoff.next_delay();
-                    warn!("Websocket[{}] connection error: {}, retrying in {:.2}s", self.idx, e, delay);
-                    tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+                changed = self.topics.changed() => {
+                    changed?;
+                    self.subscribe(socket, &mut submitted).await?;
+                }
+                Some(done) = self.handlers.join_next(), if !self.handlers.is_empty() => {
+                    if let Err(err) = done {
+                        warn!("Websocket[{}] handler failed: {err}", self.idx);
+                    }
+                }
+                frame = socket.next(), if self.handlers.len() < WS_TOPICS_LIMIT => {
+                    let text = match frame.transpose()? {
+                        Some(Message::Close(_)) | None => return Ok(()),
+                        Some(Message::Text(text)) => text,
+                        _ => continue,
+                    };
+                    let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
+                    match message["type"].as_str() {
+                        Some("PONG") => deadline = None,
+                        Some("RECONNECT") => return Ok(()),
+                        Some("MESSAGE") => self.dispatch(&message["data"]),
+                        Some("RESPONSE") => {
+                            if let Some(error) = message["error"].as_str().filter(|s| !s.is_empty()) {
+                                warn!("Websocket[{}] subscription error: {error}", self.idx);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
     }
 
-    async fn message_loop(&mut self) -> Result<()> {
-        // Take the websocket and split it
-        let ws = match self.ws.take() {
-            Some(ws) => ws,
-            None => return Ok(()),
+    async fn send(socket: &mut Socket, message: Value) -> Result<()> {
+        timeout(
+            PONG_TIMEOUT,
+            socket.send(Message::Text(message.to_string())),
+        )
+        .await??;
+        Ok(())
+    }
+
+    async fn subscribe(
+        &mut self,
+        socket: &mut Socket,
+        submitted: &mut HashSet<String>,
+    ) -> Result<()> {
+        let desired: HashSet<String> = self.topics.borrow_and_update().keys().cloned().collect();
+        let token = self
+            .auth
+            .read()
+            .access_token
+            .clone()
+            .filter(|s| !s.is_empty())
+            .context("Missing WebSocket access token")?;
+        for (action, topics) in [
+            (
+                "UNLISTEN",
+                submitted.difference(&desired).collect::<Vec<_>>(),
+            ),
+            ("LISTEN", desired.difference(submitted).collect::<Vec<_>>()),
+        ] {
+            for chunk in topics.chunks(20) {
+                Self::send(
+                    socket,
+                    json!({
+                        "type": action,
+                        "nonce": create_nonce(CHARS_ASCII, 30),
+                        "data": {"topics": chunk, "auth_token": token}
+                    }),
+                )
+                .await?;
+            }
+        }
+        *submitted = desired;
+        Ok(())
+    }
+
+    fn dispatch(&mut self, data: &Value) {
+        let (Some(key), Some(raw)) = (data["topic"].as_str(), data["message"].as_str()) else {
+            return;
         };
-
-        let ws = Arc::try_unwrap(ws)
-            .map_err(|_| MinerError::Unknown("Failed to unwrap websocket".to_string()))?;
-        
-        let (mut write, mut read) = ws.split();
-
-        loop {
-            // Check for reconnect request
-            if self.reconnect_requested.load(Ordering::SeqCst) {
-                break;
+        let Some(topic) = self.topics.borrow().get(key).cloned() else {
+            return;
+        };
+        let (Some(twitch), Ok(payload)) = (self.twitch.upgrade(), serde_json::from_str(raw)) else {
+            return;
+        };
+        self.handlers.spawn(async move {
+            if let Err(err) = topic.dispatch(twitch, payload).await {
+                warn!("Websocket event failed: {err}");
             }
-
-            // Handle ping
-            let now = Instant::now();
-            let next_ping = *self.next_ping.read();
-            let _max_pong = *self.max_pong.read();
-
-            if now >= next_ping {
-                {
-                    let mut next = self.next_ping.write();
-                    let mut max = self.max_pong.write();
-                    *next = now + Duration::from_secs(PING_INTERVAL_MINUTES * 60);
-                    *max = now + Duration::from_secs(PING_TIMEOUT_SECONDS);
-                } // Drop guards here
-                
-                let ping_msg = serde_json::json!({"type": "PING"});
-                debug!("Websocket[{}] sending PING", self.idx);
-                
-                let json = serde_json::to_string(&ping_msg)?;
-                write.send(tokio_tungstenite::tungstenite::Message::Text(json)).await?;
-                warn!("Websocket[{}] didn't receive PONG, reconnecting...", self.idx);
-                self.reconnect_requested.store(true, Ordering::SeqCst);
-                break;
-            }
-
-            // Handle topics
-            if self.topics_changed.load(Ordering::SeqCst) {
-                self.topics_changed.store(false, Ordering::SeqCst);
-                self.handle_topics(&mut write).await?;
-            }
-
-            // Receive messages with 0.5s timeout
-            match tokio::time::timeout(Duration::from_millis(500), read.next()).await {
-                Ok(Some(Ok(msg))) => {
-                    if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                        match serde_json::from_str::<serde_json::Value>(&text) {
-                            Ok(message) => {
-                                let msg_type = message.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                                match msg_type {
-                                    "MESSAGE" => {
-                                        self.handle_message(&message).await?;
-                                    }
-                                    "PONG" => {
-                                        // Move timestamp to next ping
-                                        let mut max = self.max_pong.write();
-                                        let next = *self.next_ping.read();
-                                        *max = next;
-                                        debug!("Websocket[{}] received PONG", self.idx);
-                                    }
-                                    "RESPONSE" => {
-                                        debug!("Websocket[{}] received RESPONSE", self.idx);
-                                    }
-                                    "RECONNECT" => {
-                                        warn!("Websocket[{}] requested reconnect", self.idx);
-                                        self.reconnect_requested.store(true, Ordering::SeqCst);
-                                        break;
-                                    }
-                                    _ => {
-                                        warn!("Websocket[{}] received unknown payload: {}", self.idx, text);
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                warn!("Websocket[{}] failed to parse message: {}", self.idx, e);
-                            }
-                        }
-                    }
-                }
-                Ok(Some(Err(e))) => {
-                    return Err(e.into());
-                }
-                Ok(None) => {
-                    // Connection closed
-                    info!("Websocket[{}] connection closed", self.idx);
-                    break;
-                }
-                Err(_) => {
-                    // Timeout - continue loop
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn handle_topics<S>(&mut self, write: &mut S) -> Result<()>
-    where
-        S: futures::Sink<tokio_tungstenite::tungstenite::Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin + Send + Sync,
-    {
-        // Extract data and drop guards immediately
-        let (removed, added) = {
-            let topics = self.topics.read();
-            let submitted = self.submitted.read();
-
-            let removed: HashSet<String> = submitted.difference(&topics.keys().cloned().collect()).cloned().collect();
-            let added: HashSet<String> = topics.keys().cloned().collect::<HashSet<_>>().difference(&submitted).cloned().collect();
-            
-            (removed, added)
-        }; // Guards dropped here
-
-        // Handle removed topics (UNLISTEN)
-        if !removed.is_empty() {
-            debug!("Websocket[{}] removing {} topics", self.idx, removed.len());
-            
-            // Send in chunks of 20
-            for chunk in removed.iter().cloned().collect::<Vec<_>>().chunks(20) {
-                let topics_list: Vec<&str> = chunk.iter().map(|s| s.as_str()).collect();
-                let unlisten_msg = serde_json::json!({
-                    "type": "UNLISTEN",
-                    "nonce": create_nonce(CHARS_ASCII, 30),
-                    "topics": topics_list
-                });
-                let json = serde_json::to_string(&unlisten_msg)?;
-                write.send(tokio_tungstenite::tungstenite::Message::Text(json)).await?;
-                
-                let mut submitted = self.submitted.write();
-                for topic in chunk {
-                    submitted.remove(topic);
-                }
-            }
-        }
-
-        // Handle added topics (LISTEN)
-        if !added.is_empty() {
-            debug!("Websocket[{}] adding {} topics", self.idx, added.len());
-            
-            // Send in chunks of 20
-            for chunk in added.iter().cloned().collect::<Vec<_>>().chunks(20) {
-                let topics_obj = {
-                    let topics_map = self.topics.read();
-                    let mut obj = serde_json::Map::new();
-                    for topic_str in chunk {
-                        if let Some(topic) = topics_map.get(topic_str) {
-                            obj.insert(
-                                topic_str.clone(),
-                                serde_json::json!({
-                                    "conditions": topic.conditions()
-                                })
-                            );
-                        }
-                    }
-                    obj
-                }; // topics_map dropped here
-                
-                let listen_msg = serde_json::json!({
-                    "type": "LISTEN",
-                    "nonce": create_nonce(CHARS_ASCII, 30),
-                    "data": {
-                        "topics": topics_obj,
-                        "auth_token": "" // Will be set from TwitchClient
-                    }
-                });
-                let json = serde_json::to_string(&listen_msg)?;
-                write.send(tokio_tungstenite::tungstenite::Message::Text(json)).await?;
-                
-                let mut submitted = self.submitted.write();
-                for topic in chunk {
-                    submitted.insert(topic.clone());
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn handle_message(&mut self, message: &serde_json::Value) -> Result<()> {
-        // Extract topic and data from MESSAGE payload
-        if let Some(data) = message.get("data") {
-            let topic = data.get("topic").and_then(|v| v.as_str()).unwrap_or("");
-            
-            debug!("Websocket[{}] received message for topic: {}", self.idx, topic);
-            
-            // Parse the inner message if present
-            if let Some(message_str) = data.get("message").and_then(|v| v.as_str()) {
-                match serde_json::from_str::<serde_json::Value>(message_str) {
-                    Ok(payload) => {
-                        // Dispatch based on topic type
-                        if topic.starts_with("channel.") {
-                            // Extract channel ID from topic (format: "channel.StreamState.123456")
-                            let parts: Vec<&str> = topic.split('.').collect();
-                            if parts.len() == 3 {
-                                if let Ok(channel_id) = parts[2].parse::<i64>() {
-                                    let topic_type = parts[1];
-                                    
-                                    // Get TwitchClient reference
-                                    if let Some(twitch) = &self.twitch {
-                                        let mut twitch = twitch.lock().await;
-                                        
-                                        match topic_type {
-                                            "StreamState" => {
-                                                twitch.process_stream_state(channel_id, &payload).await?;
-                                            }
-                                            "StreamUpdate" => {
-                                                twitch.process_stream_update(channel_id, &payload).await?;
-                                            }
-                                            _ => {
-                                                debug!("Unknown channel topic type: {}", topic_type);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else if topic.starts_with("user.") {
-                            // Extract user ID from topic (format: "user.Drops.123456")
-                            let parts: Vec<&str> = topic.split('.').collect();
-                            if parts.len() == 3 {
-                                if let Ok(user_id) = parts[2].parse::<i64>() {
-                                    let topic_type = parts[1];
-                                    
-                                    // Get TwitchClient reference
-                                    if let Some(twitch) = &self.twitch {
-                                        let mut twitch = twitch.lock().await;
-                                        
-                                        match topic_type {
-                                            "Drops" => {
-                                                twitch.process_drops(user_id, &payload).await?;
-                                            }
-                                            _ => {
-                                                debug!("Unknown user topic type: {}", topic_type);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Websocket[{}] failed to parse inner message: {}", self.idx, e);
-                    }
-                }
-            }
-        }
-        
-        Ok(())
+        });
     }
 }
 
-/// WebSocket pool manager
 pub struct WebsocketPool {
     pub websockets: Vec<Websocket>,
-    pub running: Arc<Notify>,
-    pub twitch: Option<Arc<tokio::sync::Mutex<super::twitch::TwitchClient>>>,
+    running: bool,
+    endpoint: String,
+    twitch: Weak<Mutex<TwitchClient>>,
+    auth: Arc<RwLock<AuthState>>,
+}
+
+impl Default for WebsocketPool {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl WebsocketPool {
     pub fn new() -> Self {
+        Self::with_auth(Arc::new(RwLock::new(AuthState::new())))
+    }
+
+    pub(super) fn with_auth(auth: Arc<RwLock<AuthState>>) -> Self {
         Self {
             websockets: Vec::new(),
-            running: Arc::new(Notify::new()),
-            twitch: None,
+            running: false,
+            endpoint: ENDPOINT.to_owned(),
+            twitch: Weak::new(),
+            auth,
         }
     }
-    
-    pub fn set_twitch_client(&mut self, twitch: Arc<tokio::sync::Mutex<super::twitch::TwitchClient>>) {
-        self.twitch = Some(twitch);
+
+    pub fn set_twitch_client(&mut self, twitch: Arc<Mutex<TwitchClient>>) {
+        self.twitch = Arc::downgrade(&twitch);
     }
 
     pub fn is_running(&self) -> bool {
-        // Simplified check
-        !self.websockets.is_empty()
+        self.running
     }
 
     pub async fn start(&mut self) -> Result<()> {
-        self.running.notify_waiters();
-
+        self.running = true;
         for ws in &mut self.websockets {
-            ws.start().await?;
+            ws.start_nowait(&self.endpoint, self.twitch.clone(), self.auth.clone());
         }
-
         Ok(())
     }
 
     pub async fn stop(&mut self, clear_topics: bool) -> Result<()> {
-        let mut handles = Vec::new();
-
-        for ws in &mut self.websockets {
-            handles.push(ws.stop(clear_topics));
+        self.running = false;
+        let results =
+            futures::future::join_all(self.websockets.iter_mut().map(|ws| ws.stop(clear_topics)))
+                .await;
+        if clear_topics {
+            self.websockets.clear();
         }
-
-        for handle in handles {
-            handle.await?;
-        }
-
-        Ok(())
+        results.into_iter().collect()
     }
 
     pub fn add_topics(&mut self, mut topics: HashSet<WebsocketTopic>) -> Result<()> {
+        for ws in &self.websockets {
+            for topic in ws.topics.values() {
+                topics.remove(topic);
+            }
+        }
+        for idx in 0..MAX_WEBSOCKETS {
+            if topics.is_empty() {
+                return Ok(());
+            }
+            if idx == self.websockets.len() {
+                self.websockets.push(Websocket::new(idx));
+            }
+            let ws = &mut self.websockets[idx];
+            topics = ws.add_topics(topics);
+            if self.running {
+                ws.start_nowait(&self.endpoint, self.twitch.clone(), self.auth.clone());
+            }
+        }
+        if !topics.is_empty() {
+            return Err(MinerError::unknown("Maximum topics limit reached").into());
+        }
+        Ok(())
+    }
+
+    pub async fn remove_topics(&mut self, topics: HashSet<String>) -> Result<()> {
         if topics.is_empty() {
             return Ok(());
         }
-
-        for ws_idx in 0..MAX_WEBSOCKETS {
-            if ws_idx >= self.websockets.len() {
-                let mut ws = Websocket::new(ws_idx);
-                ws.twitch = self.twitch.clone();
-                self.websockets.push(ws);
-            }
-
-            let ws = &mut self.websockets[ws_idx];
-            let remaining = ws.add_topics(topics);
-
-            if remaining.is_empty() {
-                return Ok(());
-            }
-
-            topics = remaining;
-        }
-
-        Err(MinerError::Unknown("Maximum topics limit reached".to_string()).into())
-    }
-
-    pub fn remove_topics(&mut self, topics: HashSet<String>) {
-        if topics.is_empty() {
-            return;
-        }
-
         for ws in &mut self.websockets {
             ws.remove_topics(&topics);
         }
-
-        // Recycle topics from unused websockets
-        let mut recycled = Vec::new();
-        while self.websockets.len() > 1 {
-            let total_topics: usize = self.websockets.iter().map(|ws| ws.topics.len()).sum();
-            if total_topics <= (self.websockets.len() - 1) * WS_TOPICS_LIMIT {
-                if let Some(ws) = self.websockets.pop() {
-                    recycled.extend(ws.topics.values().cloned());
-                }
-            } else {
-                break;
-            }
+        let total: usize = self.websockets.iter().map(|ws| ws.topics.len()).sum();
+        let mut recycled = HashSet::new();
+        for mut ws in self.websockets.drain(total.div_ceil(WS_TOPICS_LIMIT)..) {
+            recycled.extend(ws.topics.drain().map(|(_, topic)| topic));
+            ws.stop(true).await?;
         }
-
-        if !recycled.is_empty() {
-            let _ = self.add_topics(recycled.into_iter().collect());
-        }
+        self.add_topics(recycled)
     }
 }
+
+#[cfg(test)]
+mod tests;

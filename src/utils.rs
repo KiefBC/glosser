@@ -75,11 +75,30 @@ pub fn chunk<T: Clone>(items: &[T], chunk_size: usize) -> Vec<Vec<T>> {
 }
 
 /// Game information
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Identity is the game `id` alone — mirroring Python's `Game.__eq__`/`__hash__`,
+/// which compare only `id`. `name` and `slug` are display/API fields and differ
+/// between sources for the same game, so including them in `PartialEq` would
+/// make `wanted_games.contains(..)` miss matches.
+#[derive(Debug, Clone)]
 pub struct Game {
     pub id: u64,
     pub name: String,
     pub slug: Option<String>,
+}
+
+impl PartialEq for Game {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Game {}
+
+impl std::hash::Hash for Game {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
 }
 
 impl Game {

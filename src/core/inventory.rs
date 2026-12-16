@@ -166,7 +166,10 @@ impl BaseDrop {
     fn base_earn_conditions(&self, timed_drops: &HashMap<String, TimedDrop>) -> bool {
         self.preconditions_met(timed_drops)
             && !self.is_claimed
-            && (!self.benefits.is_empty() || self.precondition_drops.contains(&self.id))
+            && (!self.benefits.is_empty()
+                || timed_drops.values().any(|drop| {
+                    !drop.base.is_claimed && drop.base.precondition_drops.contains(&self.id)
+                }))
     }
 
     fn base_can_earn(&self, timed_drops: &HashMap<String, TimedDrop>) -> bool {
@@ -232,20 +235,16 @@ impl BaseDrop {
             return Ok(false);
         };
 
-        let mut twitch = self.twitch.lock().await;
-        let claim_query = twitch.gql_queries["ClaimDrop"].clone();
-        let response = twitch
-            .gql_request(vec![crate::core::twitch::GQLOperation::new(
-                &claim_query.operation_name,
-                "",
-            )
-            .with_query_hash(&claim_query.sha256)
-            .with_variables(serde_json::json!({
-                "input": {
-                    "dropInstanceID": claim_id
-                }
-            }))])
-            .await?;
+        Self::claim_instance(&self.twitch, claim_id).await
+    }
+
+    pub(super) async fn claim_instance(twitch: &Arc<Mutex<TwitchClient>>, claim_id: &str) -> Result<bool> {
+        let op = {
+            let client = twitch.lock().await;
+            crate::core::twitch::GQLOperation::from_persisted(&client.gql_queries["ClaimDrop"])
+                .with_variables(serde_json::json!({"input": {"dropInstanceID": claim_id}}))
+        };
+        let response = TwitchClient::shared_gql_request(twitch, vec![op]).await?;
 
         let data = response.get("data").unwrap_or(&serde_json::Value::Null);
         
@@ -409,14 +408,9 @@ impl TimedDrop {
     }
 
     pub fn update_real_minutes(&mut self, delta: i32) {
-        if self.real_current_minutes + delta < 0 {
-            self.real_current_minutes = 0;
-        }
-        if self.real_current_minutes + delta < self.required_minutes {
-            self.real_current_minutes += delta;
-        } else {
-            self.real_current_minutes = self.required_minutes;
-        }
+        self.real_current_minutes = self.real_current_minutes
+            .saturating_add(delta)
+            .clamp(0, self.required_minutes.max(0));
         self.extra_current_minutes = 0;
     }
 

@@ -39,6 +39,13 @@ pub const ONLINE_DELAY_SECONDS: u64 = 120;
 /// Watch interval in seconds
 pub const WATCH_INTERVAL_SECONDS: u64 = 20;
 
+/// Threshold (in seconds remaining within the current minute) below which the
+/// watch loop treats the minute as "almost done" and proactively queries GQL or
+/// bumps minutes, because Twitch may have temporarily stopped reporting drop
+/// progress. Mirrors Python's `CampaignProgress.ALMOST_DONE_SECONDS`
+/// (reference_app/gui.py:638).
+pub const ALMOST_DONE_SECONDS: u64 = 10;
+
 /// Whether the application is packaged (e.g., in an AppImage or executable)
 #[cfg(debug_assertions)]
 pub const IS_PACKAGED: bool = false;
@@ -188,6 +195,38 @@ fn deep_merge_vars(base: &mut serde_json::Value, overlay: &serde_json::Value) {
 /// Public wrapper around [`deep_merge_vars`] for use by other modules.
 pub fn deep_merge_vars_pub(base: &mut serde_json::Value, overlay: &serde_json::Value) {
     deep_merge_vars(base, overlay);
+}
+
+/// GQL query definition carrying a raw query string, mirroring Python's
+/// `GQLQuery` (reference_app/constants.py:269-280).
+///
+/// Unlike [`GQLPersistedQuery`] this has no persisted-query hash: the whole
+/// operation is sent inline, and the payload is passed gzip-compressed and
+/// base64-encoded under `input.data`.
+#[derive(Debug, Clone)]
+pub struct GQLQuery {
+    pub query: String,
+    pub variables: serde_json::Value,
+}
+
+impl GQLQuery {
+    /// Build a raw query from the mutation text and its gzip+base64 payload.
+    ///
+    /// The variable shape is fixed: `{"input": {"data", "repository",
+    /// "encoding"}}`, matching Python's `GQLQuery.__init__`
+    /// (reference_app/constants.py:271-279).
+    pub fn new(query: &str, g64data: &str) -> Self {
+        Self {
+            query: query.to_string(),
+            variables: serde_json::json!({
+                "input": {
+                    "data": g64data,
+                    "repository": "twilight",
+                    "encoding": "GZIP_B64"
+                }
+            }),
+        }
+    }
 }
 
 /// GQL persisted query definition
