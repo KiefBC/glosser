@@ -520,3 +520,60 @@ async fn changing_priority_modes_rebuilds_the_order_of_linked_games() {
     TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
     c.self_arc.write().await.take();
 }
+
+#[tokio::test]
+async fn manual_choice_overrides_ranking_once_and_sends_the_watch_payload() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"data":{"sendSpadeEvents":{"statusCode":204}}}
+        ])))
+        .expect(2)
+        .mount(&server)
+        .await;
+    drop_tests::watching(&twitch).await;
+    {
+        let mut c = twitch.lock().await;
+        c.change_state(State::Restart);
+        c.gql_endpoint = server.uri();
+        c.channels[&7].try_lock().unwrap().acl_based = true;
+        let game = c.wanted_games[0].clone();
+        c.channels
+            .insert(8, online(&twitch, 8, "manual", game, false));
+        assert!(!c.request_channel(7));
+        assert!(c.request_channel(8));
+        assert_eq!(c.state(), State::ChannelSwitch);
+    }
+    assert_eq!(TwitchClient::switch_channel(&twitch).await, State::Restart);
+    assert_eq!(*twitch.lock().await.watching_channel.read(), Some(8));
+    TwitchClient::switch_channel(&twitch).await;
+    assert_eq!(*twitch.lock().await.watching_channel.read(), Some(7));
+}
+
+#[tokio::test]
+async fn manual_choice_rechecks_eligibility_and_does_not_preempt_a_refresh() {
+    let twitch = client();
+    drop_tests::watching(&twitch).await;
+    {
+        let mut c = twitch.lock().await;
+        let game = c.wanted_games[0].clone();
+        let other = online(&twitch, 8, "manual", game, false);
+        c.channels.insert(8, other.clone());
+        c.change_state(State::InventoryFetch);
+        assert!(!c.request_channel(8));
+        assert_eq!(c.state(), State::InventoryFetch);
+        c.change_state(State::Restart);
+        assert!(!c.request_channel(999));
+        let guard = other.try_lock().unwrap();
+        assert!(!c.request_channel(8));
+        drop(guard);
+        assert!(c.request_channel(8));
+        other.try_lock().unwrap().stream = None;
+    }
+    assert_eq!(TwitchClient::switch_channel(&twitch).await, State::Restart);
+    let c = twitch.lock().await;
+    assert_eq!(*c.watching_channel.read(), Some(7));
+    c.change_state(State::Restart);
+    assert!(!c.request_channel(8));
+}

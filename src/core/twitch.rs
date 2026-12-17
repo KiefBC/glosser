@@ -636,6 +636,7 @@ pub struct TwitchClient {
     pub mnt_triggers: VecDeque<SystemTime>,
     pub channels: HashMap<i64, Arc<tokio::sync::Mutex<crate::core::channel::Channel>>>,
     pub watching_channel: Arc<RwLock<Option<i64>>>,
+    requested_channel: RwLock<Option<i64>>,
     pub watching_task: Option<tokio::task::JoinHandle<()>>,
     pub watching_restart: Arc<Notify>,
     pub mnt_task: Option<tokio::task::JoinHandle<()>>,
@@ -698,6 +699,7 @@ impl TwitchClient {
             mnt_triggers: VecDeque::new(),
             channels: HashMap::new(),
             watching_channel: Arc::new(RwLock::new(None)),
+            requested_channel: RwLock::new(None),
             watching_task: None,
             watching_restart: Arc::new(Notify::new()),
             mnt_task: None,
@@ -1587,6 +1589,9 @@ impl TwitchClient {
         let mut current_state = self.state.write();
         if *current_state != State::Exit {
             *current_state = state;
+            if state != State::ChannelSwitch {
+                self.requested_channel.write().take();
+            }
         }
         drop(current_state);
         self.state_change.notify_waiters();
@@ -2381,6 +2386,20 @@ impl TwitchClient {
         }
     }
 
+    pub fn request_channel(&self, id: i64) -> bool {
+        if !matches!(self.state(), State::Idle | State::Restart)
+            || *self.watching_channel.read() == Some(id)
+            || !self.channels.get(&id)
+                .and_then(|channel| channel.try_lock().ok())
+                .is_some_and(|channel| self.can_watch(&channel))
+        {
+            return false;
+        }
+        *self.requested_channel.write() = Some(id);
+        self.change_state(State::ChannelSwitch);
+        true
+    }
+
     async fn switch_channel(twitch: &Arc<tokio::sync::Mutex<Self>>) -> State {
         let channels = twitch.lock().await.channels.clone();
         let mut candidates = Vec::with_capacity(channels.len());
@@ -2392,10 +2411,20 @@ impl TwitchClient {
             let client = twitch.lock().await;
             let current = *client.watching_channel.read();
             let watching = candidates.iter().find(|c| Some(c.id) == current);
-            let candidate = candidates
-                .iter()
-                .filter(|c| Some(c.id) != current && client.should_switch(c, watching))
-                .min_by_key(|c| client.channel_rank(c));
+            let requested = client.requested_channel.write().take();
+            let chosen = requested
+                .filter(|id| Some(*id) != current)
+                .and_then(|id| client.channels.get(&id))
+                .and_then(|channel| channel.try_lock().ok())
+                .filter(|channel| client.can_watch(channel))
+                .map(|channel| channel.clone());
+            let candidate = chosen.or_else(|| {
+                candidates
+                    .iter()
+                    .filter(|c| Some(c.id) != current && client.should_switch(c, watching))
+                    .min_by_key(|c| client.channel_rank(c))
+                    .cloned()
+            });
             let Some(channel) = candidate else {
                 if let Some(channel) = watching.filter(|c| client.can_watch(c)) {
                     info!("Continuing to watch {}", channel.name());
