@@ -9,15 +9,16 @@ fn action(
     cx: &Context<Glosser>,
     edit: impl Fn(&mut Settings) + 'static,
 ) -> impl IntoElement {
-    label(text, 13., if selected { INK } else { IRIS })
+    label(text, 13., if selected { INK } else { AQUA })
         .id(SharedString::from(id))
+        .font_weight(FontWeight::SEMIBOLD)
         .flex_none()
         .rounded_md()
         .px_3()
         .py_1()
-        .bg(rgb(if selected { IRIS } else { SURFACE }))
+        .bg(rgb(if selected { AQUA } else { SURFACE }))
         .cursor_pointer()
-        .hover(move |el| el.bg(rgb(if selected { 0xd1bcff } else { LINE })))
+        .hover(move |el| el.bg(rgb(if selected { HOVER } else { LINE })))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(editor) = &mut this.editor {
                 edit(&mut editor.draft);
@@ -36,7 +37,7 @@ fn game_row(game: &str, rank: Option<usize>, ranked: &[&str], cx: &Context<Gloss
         .border_b_1()
         .border_color(rgb(LINE));
     if let Some(index) = rank {
-        line = line.child(label(format!("{}", index + 1), 13., IRIS).w(px(25.)));
+        line = line.child(mono(format!("{:02}", index + 1), 13., VIOLET).w(px(30.)));
     }
     line = line.child(label(name.clone(), 14., TEXT).flex_1().truncate());
     if let Some(index) = rank {
@@ -72,10 +73,12 @@ fn game_row(game: &str, rank: Option<usize>, ranked: &[&str], cx: &Context<Gloss
 }
 
 fn heading(title: impl Into<SharedString>) -> Div {
-    label(title, 15., TEXT)
-        .font_weight(FontWeight::SEMIBOLD)
+    row()
         .flex_none()
+        .gap_2()
         .mt_2()
+        .child(div().w(px(4.)).h(px(16.)).rounded_full().bg(rgb(VIOLET)))
+        .child(display(title, 17.))
 }
 
 fn toggle(
@@ -94,7 +97,7 @@ fn toggle(
         .child(
             column()
                 .flex_1()
-                .child(label(title, 14., TEXT))
+                .child(label(title, 14., TEXT).font_weight(FontWeight::SEMIBOLD))
                 .child(label(hint, 12., MUTED)),
         )
         .child(action(
@@ -140,7 +143,7 @@ impl Glosser {
                 row()
                     .gap_3()
                     .child(
-                        label("Send test notification", 13., IRIS)
+                        label("Send test notification", 13., AQUA)
                             .id("test-notification")
                             .flex_none()
                             .cursor_pointer()
@@ -167,8 +170,7 @@ impl Glosser {
                         },
                     )),
             );
-        general.child(heading("Appearance"))
-            .child(toggle("Dark mode","Use a dark background throughout the dashboard.", settings.dark_mode(),cx, Settings::set_dark_mode))
+        general
             .child(heading("Mining"))
             .child(toggle("Badge and emote drops","Include these rewards for linked games.", settings.enable_badges_emotes(),cx, Settings::set_enable_badges_emotes))
             .child(toggle("Check stream eligibility","Check each channel for available drops. Finding a stream may take longer.",settings.available_drops_check(),cx,Settings::set_available_drops_check))
@@ -188,7 +190,7 @@ impl Glosser {
         column().gap_2().flex_none()
             .child(label("Excluded games stay out of the inventory and mining queue. Restoring a game keeps its priority.",13.,MUTED))
             .child(row().gap_2().child(div().flex_1().child(Input::new(&self.exclusion).cleanable(true).bg(rgb(INK))))
-                .child(label("Exclude game",13.,IRIS).id("exclude-by-name").rounded_md().px_3().py_1().cursor_pointer().bg(rgb(SURFACE)).hover(|el|el.bg(rgb(LINE)))
+                .child(label("Exclude game",13.,AQUA).id("exclude-by-name").rounded_md().px_3().py_1().cursor_pointer().bg(rgb(SURFACE)).hover(|el|el.bg(rgb(LINE)))
                     .on_click(cx.listener(|this,_,window,cx| {
                         let name = this.exclusion.read(cx).value().trim().to_owned();
                         if let Some(editor) = &mut this.editor {
@@ -279,11 +281,7 @@ impl Glosser {
                 row()
                     .flex_none()
                     .gap_2()
-                    .child(
-                        label("Settings", 19., TEXT)
-                            .flex_1()
-                            .font_weight(FontWeight::BOLD),
-                    )
+                    .child(display("Settings", 26.).flex_1())
                     .children(
                         [
                             (Section::General, "General"),
@@ -292,14 +290,15 @@ impl Glosser {
                         ]
                         .map(|(section, title)| {
                             let selected = editor.section == section;
-                            label(title, 13., if selected { TEXT } else { MUTED })
+                            label(title, 13., if selected { AQUA } else { MUTED })
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .id(title)
                                 .rounded_md()
                                 .px_3()
                                 .py_1()
-                                .when(selected, |el| el.bg(rgb(LINE)))
+                                .when(selected, |el| el.bg(rgb(SELECTED)))
                                 .cursor_pointer()
-                                .hover(|el| el.bg(rgb(SURFACE)))
+                                .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_settings(section, window, cx)
                                 }))
@@ -312,10 +311,12 @@ impl Glosser {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        column()
+                        glass(column())
                             .id("settings-list")
                             .size_full()
-                            .pr_3()
+                            .px_4()
+                            .pt_2()
+                            .pb_4()
                             .track_scroll(&self.priority_scroll)
                             .overflow_y_scroll()
                             .child(match editor.section {
@@ -361,9 +362,9 @@ impl Glosser {
                             .px_4()
                             .py_2()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(IRIS))
+                            .bg(rgb(AQUA))
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(0xd1bcff)))
+                            .hover(|el| el.bg(rgb(HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                     ),
             )

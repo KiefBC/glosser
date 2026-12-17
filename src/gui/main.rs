@@ -44,7 +44,9 @@ struct Glosser {
     exclusion: Entity<InputState>,
     search: Entity<InputState>,
     focus: FocusHandle,
-    list_scroll: ScrollHandle,
+    gauge: view::Motion,
+    gallery_columns: usize,
+    list_scroll: gpui::UniformListScrollHandle,
     monitor_scroll: ScrollHandle,
     channel_scroll: gpui::UniformListScrollHandle,
     detail_scroll: ScrollHandle,
@@ -54,7 +56,7 @@ impl Glosser {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Search games, campaigns or drops")
+                .placeholder("Search games or drops")
                 .clean_on_escape()
         });
         cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
@@ -106,14 +108,16 @@ impl Glosser {
             exclusion: cx.new(|cx| InputState::new(window, cx).placeholder("Exact game name")),
             search,
             focus,
-            list_scroll: ScrollHandle::new(),
+            gauge: Default::default(),
+            gallery_columns: 1,
+            list_scroll: gpui::UniformListScrollHandle::new(),
             monitor_scroll: ScrollHandle::new(),
             channel_scroll: gpui::UniformListScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
         #[cfg(target_os = "macos")]
         this.sync_tray();
-        this.apply_theme(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
         this.inventory.set_exclusions(this.settings.exclude());
         this.refresh(cx);
         this
@@ -287,20 +291,6 @@ impl Glosser {
         cx.notify();
     }
 
-    fn apply_theme(&self, cx: &mut Context<Self>) {
-        let dark = self.settings.dark_mode();
-        view::set_dark(dark);
-        Theme::change(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            None,
-            cx,
-        );
-    }
-
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else {
             return;
@@ -321,7 +311,6 @@ impl Glosser {
             Ok(()) => {
                 self.monitor.log("Settings saved.");
                 self.settings = self.editor.take().unwrap().draft;
-                self.apply_theme(cx);
                 self.inventory.set_exclusions(self.settings.exclude());
                 self.reveal_selection();
             }
@@ -332,11 +321,18 @@ impl Glosser {
 
     fn reveal_selection(&self) {
         self.detail_scroll.set_offset(Default::default());
+        self.reveal_row();
+    }
+
+    fn reveal_row(&self) {
         let index = self
             .inventory
             .visible()
             .position(|c| self.inventory.is_selected(c));
-        self.list_scroll.scroll_to_item(index.unwrap_or_default());
+        self.list_scroll.scroll_to_item(
+            index.unwrap_or_default() / self.gallery_columns,
+            gpui::ScrollStrategy::Center,
+        );
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -369,11 +365,13 @@ impl Glosser {
                 }
             }
             "q" if key.modifiers.secondary() => self.quit(cx),
-            "up" | "down"
+            "up" | "down" | "left" | "right"
                 if self.panel.is_none()
                     && self.editor.is_none()
                     && self.monitor.page == Page::Campaigns
-                    && !key.modifiers.shift =>
+                    && !key.modifiers.shift
+                    && (self.focus.is_focused(window)
+                        || matches!(key.key.as_str(), "up" | "down")) =>
             {
                 let Some(index) = self
                     .inventory
@@ -382,11 +380,12 @@ impl Glosser {
                 else {
                     return;
                 };
-                let next = if key.key == "up" {
-                    index.saturating_sub(1)
-                } else {
-                    index + 1
-                };
+                let next = view::neighbor(
+                    index,
+                    self.gallery_columns,
+                    self.inventory.visible().count(),
+                    &key.key,
+                );
                 let id = self.inventory.visible().nth(next).map(|c| c.id.clone());
                 if let Some(id) = id {
                     self.inventory.selected = Some(id);
@@ -412,7 +411,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("Twitch Glosser".into()),
+                title: Some("Twitch Glosser · Cove".into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),

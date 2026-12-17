@@ -7,6 +7,7 @@ use twitch_miner::core::cache::ImageCache;
 
 pub struct Artwork {
     requests: watch::Sender<Vec<String>>,
+    visible: Vec<String>,
     pub paths: HashMap<String, PathBuf>,
 }
 
@@ -72,26 +73,88 @@ impl Artwork {
         .detach();
         Self {
             requests,
+            visible: Vec::new(),
             paths: HashMap::new(),
         }
     }
 
-    pub fn show(&mut self, campaign: Option<&Campaign>) {
+    pub fn show(
+        &mut self,
+        selected: Option<&Campaign>,
+        gallery: &[&Campaign],
+        current: Option<&String>,
+    ) {
         let mut urls = Vec::new();
-        if let Some(campaign) = campaign {
-            for url in campaign
-                .cover
-                .iter()
-                .chain(campaign.drops.iter().flat_map(|d| &d.images))
-            {
-                if !urls.contains(url) {
-                    urls.push(url.clone());
-                }
+        let mut seen = std::collections::HashSet::new();
+        let rewards = selected
+            .into_iter()
+            .flat_map(|c| c.drops.iter().flat_map(|drop| &drop.images));
+        for url in selected
+            .and_then(|c| c.cover.as_ref())
+            .into_iter()
+            .chain(current)
+            .chain(rewards.clone().take(3))
+            .chain(gallery.iter().filter_map(|c| c.cover.as_ref()))
+            .chain(rewards.skip(3))
+        {
+            if seen.insert(url) {
+                urls.push(url.clone());
             }
         }
-        if *self.requests.borrow() != urls {
-            self.paths.retain(|url, _| urls.contains(url));
-            self.requests.send_replace(urls);
+        if self.visible != urls {
+            self.paths.retain(|url, _| seen.contains(url));
+            self.visible = urls;
+            self.requests.send_replace(
+                self.visible
+                    .iter()
+                    .filter(|url| !self.paths.contains_key(*url))
+                    .cloned()
+                    .collect(),
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gallery_reuses_loaded_posters_and_prioritizes_the_selected_game() {
+        let (requests, mut queue) = watch::channel(Vec::new());
+        let mut art = Artwork {
+            requests,
+            visible: Vec::new(),
+            paths: HashMap::new(),
+        };
+        let game = |title: &str| Campaign {
+            id: title.into(),
+            name: title.into(),
+            game: title.into(),
+            cover: Some(title.into()),
+            status: "Active".into(),
+            linked: true,
+            link_url: String::new(),
+            ends_at: String::new(),
+            drops: Vec::new(),
+        };
+        let first = game("first");
+        let second = game("second");
+        let third = game("third");
+        let current = "reward".to_string();
+        let gallery = [&first, &second, &third];
+        art.show(Some(&second), &gallery, Some(&current));
+        assert_eq!(
+            *queue.borrow_and_update(),
+            ["second", "reward", "first", "third"]
+        );
+        art.paths.insert("second".into(), "cached".into());
+        art.show(Some(&second), &gallery, Some(&current));
+        assert!(!queue.has_changed().unwrap());
+        art.show(Some(&third), &gallery, Some(&current));
+        assert_eq!(*queue.borrow_and_update(), ["third", "reward", "first"]);
+        art.show(None, &[], None);
+        assert!(queue.borrow().is_empty());
+        assert!(art.paths.is_empty());
     }
 }

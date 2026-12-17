@@ -1,63 +1,7 @@
 use super::*;
-use crate::{mining::ChannelRow, monitor::Page};
+use crate::mining::ChannelRow;
 
 impl Glosser {
-    pub(super) fn navigation(&self, cx: &Context<Self>) -> Div {
-        row()
-            .flex_none()
-            .px_5()
-            .gap_5()
-            .bg(rgb(RAIL))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .children(
-                [
-                    (Page::Campaigns, "Campaigns"),
-                    (Page::Channels, "Channels"),
-                    (Page::Activity, "Activity"),
-                ]
-                .map(|(page, title)| {
-                    let selected = self.monitor.page == page;
-                    row()
-                        .id(title)
-                        .gap_2()
-                        .h(px(38.))
-                        .cursor_pointer()
-                        .border_b_2()
-                        .border_color(if selected {
-                            gpui::Hsla::from(rgb(IRIS))
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .child(
-                            label(title, 13., if selected { IRIS } else { MUTED })
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .when(
-                            page == Page::Channels && !self.monitor.channels.is_empty(),
-                            |el| {
-                                el.child(
-                                    label(self.monitor.channels.len().to_string(), 11., TEXT)
-                                        .px_1p5()
-                                        .bg(rgb(LINE))
-                                        .rounded_md(),
-                                )
-                            },
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.focus.focus(window);
-                            this.monitor.page = page;
-                            if page == Page::Channels && !this.monitor.channels.is_empty() {
-                                this.channel_scroll
-                                    .scroll_to_item(0, gpui::ScrollStrategy::Top);
-                            }
-                            this.monitor_scroll.set_offset(Default::default());
-                            cx.notify();
-                        }))
-                }),
-            )
-    }
-
     fn monitor_list(&self, id: &'static str, items: impl IntoIterator<Item = Div>) -> Div {
         div()
             .relative()
@@ -90,8 +34,35 @@ impl Glosser {
             .px_6()
             .pt_4()
             .gap_3()
-            .child(label("Mining channels", 18., TEXT).font_weight(FontWeight::SEMIBOLD))
-            .child(label(hint, 13., MUTED))
+            .child(display("Mining channels", 26.))
+            .when(channels.is_empty(), |el| {
+                el.child(
+                    column()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .pb_5()
+                        .child(
+                            div()
+                                .w(px(288.))
+                                .h(px(84.))
+                                .rounded_lg()
+                                .overflow_hidden()
+                                .child(water::landscape("Channels")),
+                        )
+                        .child(display(
+                            if active {
+                                "Looking for channels"
+                            } else {
+                                "No streams selected"
+                            },
+                            19.,
+                        ))
+                        .child(label(hint, 14., MUTED)),
+                )
+            })
+            .when(!channels.is_empty(), |el| el.child(label(hint, 13., MUTED)))
             .when_some(self.monitor.switch_error, |el, message| {
                 el.child(label(message, 13., GOLD))
             })
@@ -156,9 +127,10 @@ impl Glosser {
         )
         .h(px(46.))
         .flex_none()
-        .when(channel.watching, |el| el.bg(rgb(0x211e30)))
+        .when(channel.watching, |el| el.bg(rgb(SELECTED)))
         .child(if eligible {
-            label("Switch", 13., IRIS)
+            label("Switch", 13., AQUA)
+                .font_weight(FontWeight::SEMIBOLD)
                 .id(SharedString::from(format!("switch-{id}")))
                 .w(px(92.))
                 .text_center()
@@ -222,11 +194,15 @@ impl Glosser {
             .child(
                 row().gap_3().children(
                     [
-                        ("WebSocket", connection.to_owned()),
-                        ("Online channels", format!("{online} of {}", channels.len())),
-                        ("Last inventory update", updated.to_owned()),
+                        ("WebSocket", connection.to_owned(), IconName::Globe),
+                        (
+                            "Online channels",
+                            format!("{online} of {}", channels.len()),
+                            IconName::GalleryVerticalEnd,
+                        ),
+                        ("Last inventory update", updated.to_owned(), IconName::Redo),
                     ]
-                    .map(|(name, value)| {
+                    .map(|(name, value, symbol)| {
                         column()
                             .flex_1()
                             .px_4()
@@ -234,20 +210,24 @@ impl Glosser {
                             .gap_1()
                             .rounded_md()
                             .bg(rgb(RAIL))
-                            .child(label(name, 12., MUTED))
-                            .child(label(value, 15., TEXT).font_weight(FontWeight::SEMIBOLD))
+                            .child(
+                                row().gap_2().child(icon(symbol, 14., VIOLET)).child(
+                                    label(name, 12., MUTED).font_weight(FontWeight::SEMIBOLD),
+                                ),
+                            )
+                            .child(mono(value, 16., AQUA))
                     }),
                 ),
             )
             .child(
                 row()
                     .gap_3()
-                    .child(label("Activity", 18., TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .child(display("Activity", 24.))
                     .child(label("Newest first · UTC · Last 200 events", 12., MUTED))
                     .child(div().flex_1())
                     .when(!self.monitor.entries.is_empty(), |el| {
                         el.child(
-                            label("Clear log", 13., IRIS)
+                            label("Clear log", 13., AQUA)
                                 .id("clear-activity")
                                 .cursor_pointer()
                                 .hover(|el| el.underline())
@@ -271,7 +251,7 @@ impl Glosser {
                         .border_color(rgb(LINE))
                         .py_2()
                         .gap_3()
-                        .child(label(entry.time.clone(), 12., MUTED).w(px(66.)))
+                        .child(mono(entry.time.clone(), 12., VIOLET).w(px(70.)))
                         .child(label(entry.message.clone(), 13., TEXT).flex_1().min_w_0())
                 }),
             ))
