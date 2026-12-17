@@ -15,7 +15,8 @@ use gpui::{
     PathBuilder, SharedString, StyledImage, Window,
 };
 use gpui_component::{
-    input::Input, scroll::ScrollableElement, spinner::Spinner, Icon, IconName, Sizable,
+    input::Input, scroll::ScrollableElement, spinner::Spinner, tooltip::Tooltip, Icon, IconName,
+    Sizable,
 };
 
 const INK: u32 = 0x14141b;
@@ -332,10 +333,26 @@ fn details(campaign: &Campaign, art: &Artwork) -> Div {
         .filter(|r| !r.claimed && r.claimable)
         .count();
     let total = campaign.drops.len();
-    let (account, account_color) = if campaign.linked {
-        ("Account linked", MINT)
+    let account = if let Some(url) = campaign.account_link() {
+        let host = url.host_str().unwrap_or("Twitch").to_owned();
+        row()
+            .id("link-account")
+            .gap_2()
+            .cursor_pointer()
+            .child(icon(IconName::CircleUser, 15., GOLD))
+            .child(label("Account not linked", 13., GOLD).underline())
+            .child(icon(IconName::ExternalLink, 13., GOLD))
+            .tooltip(move |window, cx| {
+                Tooltip::new(format!("Open {host} in your browser")).build(window, cx)
+            })
+            .on_click(move |_, _, cx| cx.open_url(url.as_str()))
+            .into_any_element()
     } else {
-        ("Account not linked", GOLD)
+        row()
+            .gap_2()
+            .child(icon(IconName::CircleUser, 15., MINT))
+            .child(label("Account linked", 13., MINT))
+            .into_any_element()
     };
     let deadline = if campaign.status == "Expired" {
         "Ended"
@@ -391,12 +408,7 @@ fn details(campaign: &Campaign, art: &Artwork) -> Div {
                             MUTED,
                         )),
                 )
-                .child(
-                    row()
-                        .gap_2()
-                        .child(icon(IconName::CircleUser, 15., account_color))
-                        .child(label(account, 13., account_color)),
-                ),
+                .child(account),
         )
         .child(
             row()

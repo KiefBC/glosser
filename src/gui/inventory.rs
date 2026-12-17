@@ -149,6 +149,7 @@ mod tests {
             cover: None,
             status: status.into(),
             linked: true,
+            link_url: String::new(),
             ends_at: String::new(),
             drops: vec![reward()],
         }
@@ -158,6 +159,32 @@ mod tests {
         Dashboard {
             campaigns: vec![campaign("A", "Upcoming"), campaign("B", "Active")],
             updated_at: "12:15".into(),
+        }
+    }
+
+    #[test]
+    fn unlinked_accounts_fall_back_to_inventory_without_a_usable_web_link() {
+        let mut item = campaign("A", "Active");
+        item.linked = false;
+        for value in [
+            "",
+            "not a URL",
+            "/connect",
+            "file:///tmp/connect",
+            "javascript:alert(1)",
+            "http://accounts.example.com/connect",
+            "https://name:password@accounts.example.com/connect",
+            "https://127.0.0.1/connect",
+            "https://localhost/connect",
+            "https://account.localhost./connect",
+            "https://./connect",
+            "https://accounts.example.com:8080/connect",
+        ] {
+            item.link_url = value.into();
+            assert_eq!(
+                item.account_link().unwrap().as_str(),
+                "https://www.twitch.tv/drops/inventory"
+            );
         }
     }
 

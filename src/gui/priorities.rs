@@ -125,6 +125,7 @@ mod tests {
             cover: None,
             status: status.into(),
             linked,
+            link_url: String::new(),
             ends_at: String::new(),
             drops: vec![],
         };

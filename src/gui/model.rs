@@ -25,6 +25,7 @@ pub struct Campaign {
     pub cover: Option<String>,
     pub status: String,
     pub linked: bool,
+    pub link_url: String,
     pub ends_at: String,
     pub drops: Vec<Reward>,
 }
@@ -137,6 +138,7 @@ impl Dashboard {
                     cover: artwork_url(&campaign.image_url),
                     status: status.to_owned(),
                     linked: campaign.linked,
+                    link_url: campaign.link_url.clone(),
                     ends_at: campaign.ends_at.format("%b %-d, %H:%M UTC").to_string(),
                     drops,
                 }
@@ -161,6 +163,29 @@ fn artwork_url(value: &str) -> Option<String> {
             .iter()
             .any(|suffix| host.ends_with(suffix)))
     .then(|| url.into())
+}
+
+impl Campaign {
+    pub fn account_link(&self) -> Option<url::Url> {
+        if self.linked {
+            return None;
+        }
+        url::Url::parse(&self.link_url)
+            .ok()
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.port().is_none()
+                    && url.domain().is_some_and(|domain| {
+                        domain.contains('.')
+                            && !domain.split('.').any(str::is_empty)
+                            && !domain.ends_with(".localhost")
+                            && !domain.ends_with(".local")
+                    })
+            })
+            .or_else(|| url::Url::parse("https://www.twitch.tv/drops/inventory").ok())
+    }
 }
 
 impl Reward {
@@ -260,11 +285,16 @@ mod tests {
             ),
             reward("watching", 30, json!({"currentMinutesWatched": 7}))
         ]);
+        let mut soon = campaign("soon", end, end + chrono::Duration::hours(2));
+        soon["self"]["isAccountConnected"] = json!(false);
+        soon["accountLinkURL"] =
+            json!("https://accounts.example.com/connect?provider=twitch&game=12#drops");
+        active["accountLinkURL"] = soon["accountLinkURL"].clone();
         let data = json!({
             "gameEventDrops": [],
             "dropCampaignsInProgress": [
                 campaign("past", start - chrono::Duration::hours(2), start),
-                campaign("soon", end, end + chrono::Duration::hours(2)),
+                soon,
                 active
             ]
         });
@@ -298,6 +328,11 @@ mod tests {
         assert_eq!(live.name, "Winter");
         assert_eq!(live.game, "Example");
         assert!(live.linked);
+        assert!(live.account_link().is_none());
+        assert_eq!(
+            campaigns[1].account_link().unwrap().as_str(),
+            "https://accounts.example.com/connect?provider=twitch&game=12#drops"
+        );
         assert_eq!(
             live.cover.as_deref(),
             Some("https://static-cdn.jtvnw.net/game-216x288.jpg")
