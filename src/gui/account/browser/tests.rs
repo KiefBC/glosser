@@ -41,6 +41,25 @@ fn tab_close_is_terminal_even_when_chrome_stays_running() {
 }
 
 #[test]
+fn login_uses_a_regular_window_in_the_temporary_profile() {
+    let (parent, child) = UnixStream::pair().unwrap();
+    let mut pipe = Pipe::new(parent).unwrap();
+    let mut chrome = Pipe::new(child).unwrap();
+    let stop = AtomicBool::new(false);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    thread::scope(|scope| {
+        let watcher = scope.spawn(move || pipe.watch("about:blank", &stop, deadline, |_| None));
+        let first = chrome.receive(&AtomicBool::new(false), deadline).unwrap();
+        drop(chrome);
+        assert!(watcher.join().unwrap().is_err());
+        assert_eq!(first["method"], "Target.createTarget");
+        assert_eq!(first["params"]["url"], "about:blank");
+        assert_eq!(first["params"]["newWindow"], true);
+        assert!(first["params"].get("browserContextId").is_none());
+    });
+}
+
+#[test]
 fn private_pipe_handles_multiple_messages_and_rejects_truncated_data() {
     let (parent, mut child) = UnixStream::pair().unwrap();
     let mut pipe = Pipe::new(parent).unwrap();
@@ -117,8 +136,29 @@ fn chromium_reports_redirects_and_removes_its_profile() {
             url.ends_with("#complete").then(|| Ok("done".into()))
         },
     );
+    browser
+        .pipe
+        .send(json!({"id":90,"method":"Target.getBrowserContexts"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let contexts = loop {
+        let message = browser
+            .pipe
+            .receive(&AtomicBool::new(false), deadline)
+            .unwrap();
+        if message["id"] == 90 {
+            break message["result"]["browserContextIds"]
+                .as_array()
+                .unwrap()
+                .len();
+        }
+    };
     drop(browser);
     assert!(!profile.exists());
+    assert_eq!(
+        contexts, 0,
+        "login opened an additional private browser context"
+    );
     assert_eq!(result, Ok("done".into()));
     assert!(initial.get());
 }

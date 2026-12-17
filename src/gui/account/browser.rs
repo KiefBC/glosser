@@ -236,18 +236,18 @@ impl Pipe {
                 }
             }
         };
-        let context = request(json!({"id":1,"method":"Target.createBrowserContext"}))?;
-        let context = context["browserContextId"].as_str().ok_or(UNAVAILABLE)?;
-        let page = request(
-            json!({"id":2,"method":"Target.createTarget","params":{"url":"about:blank","newWindow":true,"browserContextId":context}}),
-        )?;
+        let page = request(json!({
+            "id": 1,
+            "method": "Target.createTarget",
+            "params": {"url": "about:blank", "newWindow": true}
+        }))?;
         let target = page["targetId"].as_str().ok_or(UNAVAILABLE)?;
         let attached = request(
-            json!({"id":3,"method":"Target.attachToTarget","params":{"targetId":target,"flatten":true}}),
+            json!({"id":2,"method":"Target.attachToTarget","params":{"targetId":target,"flatten":true}}),
         )?;
         let session = attached["sessionId"].as_str().ok_or(UNAVAILABLE)?;
-        request(json!({"id":4,"sessionId":session,"method":"Page.enable"}))?;
-        let tree = request(json!({"id":5,"sessionId":session,"method":"Page.getFrameTree"}))?;
+        request(json!({"id":3,"sessionId":session,"method":"Page.enable"}))?;
+        let tree = request(json!({"id":4,"sessionId":session,"method":"Page.getFrameTree"}))?;
         let frame = tree["frameTree"]["frame"]["id"]
             .as_str()
             .ok_or(UNAVAILABLE)?;
@@ -256,11 +256,11 @@ impl Pipe {
             frame: frame.into(),
         };
         self.send(
-            json!({"id":6,"sessionId":session,"method":"Page.navigate","params":{"url":url}}),
+            json!({"id":5,"sessionId":session,"method":"Page.navigate","params":{"url":url}}),
         )?;
         loop {
             let event = self.receive(stop, deadline)?;
-            if event["id"] == 6
+            if event["id"] == 5
                 && (event.get("error").is_some() || event["result"]["errorText"].is_string())
             {
                 return Err("Could not load the sign-in page. Check your connection or use your default browser.");
