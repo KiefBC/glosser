@@ -46,6 +46,7 @@ struct Glosser {
     focus: FocusHandle,
     list_scroll: ScrollHandle,
     monitor_scroll: ScrollHandle,
+    channel_scroll: gpui::UniformListScrollHandle,
     detail_scroll: ScrollHandle,
 }
 
@@ -107,6 +108,7 @@ impl Glosser {
             focus,
             list_scroll: ScrollHandle::new(),
             monitor_scroll: ScrollHandle::new(),
+            channel_scroll: gpui::UniformListScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
         #[cfg(target_os = "macos")]

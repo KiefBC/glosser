@@ -47,6 +47,10 @@ impl Glosser {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.focus.focus(window);
                             this.monitor.page = page;
+                            if page == Page::Channels && !this.monitor.channels.is_empty() {
+                                this.channel_scroll
+                                    .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                            }
                             this.monitor_scroll.set_offset(Default::default());
                             cx.notify();
                         }))
@@ -97,12 +101,26 @@ impl Glosser {
                         .child(label("Selection", 12., MUTED).w(px(92.))),
                 )
                 .child(
-                    self.monitor_list(
-                        "channel-rows",
-                        channels
-                            .iter()
-                            .map(|channel| self.channel_row(channel, active, cx)),
-                    ),
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(
+                            gpui::uniform_list(
+                                "channel-rows",
+                                channels.len(),
+                                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                    this.monitor.channels[range]
+                                        .iter()
+                                        .map(|channel| this.channel_row(channel, active, cx))
+                                        .collect()
+                                }),
+                            )
+                            .track_scroll(self.channel_scroll.clone())
+                            .size_full(),
+                        )
+                        .vertical_scrollbar(&self.channel_scroll),
                 )
             })
     }
