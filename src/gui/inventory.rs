@@ -28,6 +28,7 @@ pub struct Inventory {
     pub loading: bool,
     pub error: Option<&'static str>,
     pub filter: Filter,
+    pub show_completed: bool,
     pub selected: Option<String>,
     query: String,
     excluded: std::collections::HashSet<String>,
@@ -59,12 +60,19 @@ impl Inventory {
         self.reselect();
     }
 
+    pub fn set_show_completed(&mut self, show: bool) {
+        self.show_completed = show;
+        self.reselect();
+    }
+
     pub fn visible(&self) -> impl Iterator<Item = &Campaign> {
         self.snapshot
             .iter()
             .flat_map(|d| &d.campaigns)
             .filter(|campaign| {
                 !self.excluded.contains(&campaign.game)
+                    && (self.show_completed
+                        || campaign.drops.iter().any(|r| !r.claimed && r.required > 0))
                     && (self.filter == Filter::All || self.filter.label() == campaign.status)
                     && (self.query.is_empty()
                         || campaign.name.to_lowercase().contains(&self.query)
@@ -141,6 +149,29 @@ mod tests {
             campaigns: vec![campaign("A", "Upcoming"), campaign("B", "Active")],
             updated_at: "12:15".into(),
         }
+    }
+
+    #[test]
+    fn final_claim_hides_campaign_but_keeps_it_available_for_review() {
+        let mut state = Inventory::default();
+        let mut data = snapshot();
+        data.campaigns[1].drops[0].claimable = true;
+        data.campaigns[1].drops.push(Reward {
+            required: 0,
+            ..reward()
+        });
+        state.finish(Ok(data.clone()));
+        assert_eq!(state.selected.as_deref(), Some("B"));
+        data.campaigns[1].drops[0].claimed = true;
+        state.finish(Ok(data));
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        state.change_filter(Filter::Active);
+        assert_eq!(state.visible().count(), 0);
+        state.set_show_completed(true);
+        assert_eq!(state.selected.as_deref(), Some("B"));
+        assert_eq!(state.visible().count(), 1);
+        state.set_show_completed(false);
+        assert!(state.selected.is_none());
     }
 
     #[test]

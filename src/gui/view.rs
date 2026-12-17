@@ -704,6 +704,31 @@ impl Glosser {
                                         cx.notify();
                                     }))
                             })),
+                    )
+                    .child(
+                        row()
+                            .id("show-completed")
+                            .gap_2()
+                            .cursor_pointer()
+                            .child(
+                                row()
+                                    .size(px(15.))
+                                    .justify_center()
+                                    .rounded(px(3.))
+                                    .border_1()
+                                    .border_color(rgb(MUTED))
+                                    .when(self.inventory.show_completed, |el| {
+                                        el.bg(rgb(IRIS)).child(icon(IconName::Check, 13., INK))
+                                    }),
+                            )
+                            .child(label("Show completed", 13., TEXT))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.focus.focus(window);
+                                this.inventory
+                                    .set_show_completed(!this.inventory.show_completed);
+                                this.reveal_selection();
+                                cx.notify();
+                            })),
                     ),
             )
             .child(
@@ -735,7 +760,7 @@ impl Glosser {
             (
                 IconName::Search,
                 "No matching campaigns",
-                "Try another search or check Exclusions in Settings.",
+                "Try showing completed campaigns, changing your search or checking Exclusions in Settings.",
             )
         } else if self.inventory.loading {
             (
@@ -776,6 +801,7 @@ impl Glosser {
                             this.search
                                 .update(cx, |state, cx| state.set_value("", window, cx));
                             this.inventory.change_filter(Filter::All);
+                            this.inventory.set_show_completed(true);
                             this.reveal_selection();
                             cx.notify();
                         })),
