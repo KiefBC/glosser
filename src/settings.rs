@@ -18,6 +18,8 @@ pub struct SettingsFile {
     pub autostart_tray: bool,
     pub connection_quality: u8,
     pub tray_notifications: bool,
+    #[serde(default)]
+    pub background_mining: bool,
     pub enable_badges_emotes: bool,
     pub available_drops_check: bool,
     pub priority_mode: PriorityMode,
@@ -34,6 +36,7 @@ impl Default for SettingsFile {
             autostart_tray: false,
             connection_quality: 1,
             tray_notifications: true,
+            background_mining: false,
             enable_badges_emotes: false,
             available_drops_check: false,
             priority_mode: PriorityMode::PriorityOnly,
@@ -188,6 +191,15 @@ impl Settings {
 
     pub fn connection_quality(&self) -> u8 {
         self.settings.connection_quality
+    }
+
+    pub fn background_mining(&self) -> bool {
+        self.settings.background_mining
+    }
+
+    pub fn set_background_mining(&mut self, value: bool) {
+        self.settings.background_mining = value;
+        self.alter();
     }
 
     pub fn tray_notifications(&self) -> bool {

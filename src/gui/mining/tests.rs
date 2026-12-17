@@ -66,9 +66,10 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
     let changes = twitch.lock().await.subscribe_updates();
     let (mut miner, commands, _cancel) = worker();
     let (send, mut events) = mpsc::channel(4);
+    let claims = twitch.lock().await.subscribe_claims();
     let observer = tokio::spawn({
         let twitch = twitch.clone();
-        async move { observe(&twitch, commands, changes, &send).await }
+        async move { observe(&twitch, commands, changes, claims, &send).await }
     });
     let mut inventory = Inventory::default();
     inventory.change_filter(Filter::Active);
@@ -113,9 +114,10 @@ async fn refresh_reuses_mining_client_and_stop_blocks_late_updates() {
     let changes = twitch.lock().await.subscribe_updates();
     let (mut miner, commands, cancel) = worker();
     let (send, mut events) = mpsc::channel(4);
+    let claims = twitch.lock().await.subscribe_claims();
     let observer = tokio::spawn({
         let twitch = twitch.clone();
-        async move { observe(&twitch, commands, changes, &send).await }
+        async move { observe(&twitch, commands, changes, claims, &send).await }
     });
     let mut inventory = Inventory::default();
     let Miner::Active { session, .. } = &miner else {
@@ -202,9 +204,10 @@ async fn state_changes_do_not_redate_inventory_or_replace_the_filtered_list() {
     let changes = twitch.lock().await.subscribe_updates();
     let (mut miner, commands, _cancel) = worker();
     let (send, mut events) = mpsc::channel(4);
+    let claims = twitch.lock().await.subscribe_claims();
     let observer = tokio::spawn({
         let twitch = twitch.clone();
-        async move { observe(&twitch, commands, changes, &send).await }
+        async move { observe(&twitch, commands, changes, claims, &send).await }
     });
     twitch.lock().await.change_state(State::Restart);
     let mut inventory = Inventory::default();
@@ -270,9 +273,10 @@ async fn applying_priorities_reselects_the_stream_and_clears_the_previous_title(
     let changes = twitch.lock().await.subscribe_updates();
     let (mut miner, commands, _cancel) = worker();
     let (send, mut events) = mpsc::channel(4);
+    let claims = twitch.lock().await.subscribe_claims();
     let observer = tokio::spawn({
         let twitch = twitch.clone();
-        async move { observe(&twitch, commands, changes, &send).await }
+        async move { observe(&twitch, commands, changes, claims, &send).await }
     });
     let mut inventory = Inventory::default();
     inventory.change_filter(Filter::Expired);
@@ -401,9 +405,10 @@ async fn changing_mining_settings_rebuilds_discovery_and_http_session() {
     let changes = twitch.lock().await.subscribe_updates();
     let (mut miner, commands, _cancel) = worker();
     let (send, mut events) = mpsc::channel(4);
+    let claims = twitch.lock().await.subscribe_claims();
     let observer = tokio::spawn({
         let twitch = twitch.clone();
-        async move { observe(&twitch, commands, changes, &send).await }
+        async move { observe(&twitch, commands, changes, claims, &send).await }
     });
     let mut draft = Settings::load();
     draft.set_exclude(["Example".to_string()].into());
@@ -434,11 +439,63 @@ async fn changing_mining_settings_rebuilds_discovery_and_http_session() {
 }
 
 #[test]
-fn appearance_only_changes_do_not_interrupt_mining() {
+fn desktop_preferences_do_not_interrupt_mining() {
     let (miner, mut commands, _cancel) = worker();
     let mut current = Settings::load();
     let mut draft = current.clone();
     current.set_dark_mode(!draft.dark_mode());
+    current.set_tray_notifications(!draft.tray_notifications());
+    current.set_background_mining(!draft.background_mining());
     miner.save_settings(&current, &mut draft).unwrap();
     assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn one_notice_for_a_confirmed_claim_despite_repeated_events() {
+    let twitch = watching().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "data":{"claimDropRewards":{"status":"ELIGIBLE_FOR_ALL"}}
+        }])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (changes, claims) = {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.stop_watching();
+        (c.subscribe_updates(), c.subscribe_claims())
+    };
+    let (mut miner, commands, _cancel) = worker();
+    let (send, mut events) = mpsc::channel(16);
+    let observer = tokio::spawn({
+        let twitch = twitch.clone();
+        async move { observe(&twitch, commands, changes, claims, &send).await }
+    });
+    let message =
+        json!({"type":"drop-claim","data":{"drop_id":"reward","drop_instance_id":"instance"}});
+    for _ in 0..2 {
+        TwitchClient::process_drops(&twitch, 42, &message)
+            .await
+            .unwrap();
+    }
+    let claim = timeout(LIMIT, async {
+        loop {
+            if let Event::Claimed(claim) = events.recv().await.unwrap() {
+                break claim;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(claim.game, "Example");
+    assert_eq!(claim.reward, "Cape");
+    assert_eq!((claim.claimed, claim.total), (1, 1));
+    miner.stop();
+    timeout(LIMIT, observer).await.unwrap().unwrap();
+    while let Some(event) = events.recv().await {
+        assert!(!matches!(event, Event::Claimed(_)));
+    }
+    release(&twitch).await;
 }

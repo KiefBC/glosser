@@ -11,7 +11,7 @@ use tokio::{
 };
 use twitch_miner::{
     constants::State,
-    core::twitch::{InventoryStatus, TwitchClient},
+    core::twitch::{ClaimedReward, InventoryStatus, TwitchClient},
     settings::Settings,
 };
 
@@ -46,6 +46,7 @@ pub struct Update {
 pub enum Event {
     Changed(Update),
     Connection(bool),
+    Claimed(ClaimedReward),
     Finished(Outcome),
 }
 
@@ -134,13 +135,14 @@ async fn drive(
     changes: watch::Receiver<InventoryStatus>,
     events: &mpsc::Sender<Event>,
 ) -> Outcome {
+    let claims = twitch.lock().await.subscribe_claims();
     let run = TwitchClient::run(twitch);
     tokio::pin!(run);
     tokio::select! {
         biased;
         _ = cancel => {},
         result = &mut run => return result.map_err(|_| "Mining stopped. Check Twitch connectivity and try again."),
-        _ = observe(twitch, commands, changes, events) => {},
+        _ = observe(twitch, commands, changes, claims, events) => {},
     }
     timeout(Duration::from_secs(4), async {
         let ((), result) = tokio::join!(biased; async { twitch.lock().await.close() }, &mut run);
@@ -176,6 +178,7 @@ async fn observe(
     twitch: &Client,
     mut commands: mpsc::Receiver<Command>,
     mut changes: watch::Receiver<InventoryStatus>,
+    mut claims: mpsc::Receiver<ClaimedReward>,
     events: &mpsc::Sender<Event>,
 ) {
     let mut revision = None;
@@ -200,6 +203,11 @@ async fn observe(
                             client.change_state(State::GamesUpdate);
                         }
                     }
+                }
+            }
+            Some(claim) = claims.recv() => {
+                if events.send(Event::Claimed(claim)).await.is_err() {
+                    return;
                 }
             }
             changed = changes.changed() => {
@@ -395,6 +403,7 @@ impl Miner {
                 }
                 inventory.loading = update.refreshing;
             }
+            Event::Claimed(_) => {}
             Event::Connection(online) => {
                 if let Self::Active { connected, .. } = self {
                     *connected = online;

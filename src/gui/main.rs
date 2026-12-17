@@ -1,4 +1,6 @@
 mod account;
+#[cfg(target_os = "macos")]
+mod desktop;
 mod inventory;
 mod mining;
 mod model;
@@ -26,6 +28,8 @@ struct Glosser {
     source: Source,
     panel: Option<Panel>,
     miner: Miner,
+    #[cfg(target_os = "macos")]
+    desktop: desktop::Desktop,
     worker: Option<mining::Worker>,
     closing: bool,
     settings: Settings,
@@ -59,7 +63,7 @@ impl Glosser {
         shutdown::install(cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| this.request_close(cx))
+            weak.update(cx, |this, cx| this.window_close(cx))
                 .unwrap_or(true)
         });
         cx.on_app_quit(|this, _| {
@@ -77,6 +81,8 @@ impl Glosser {
             source: Source::detect(),
             panel: None,
             miner: Miner::default(),
+            #[cfg(target_os = "macos")]
+            desktop: desktop::Desktop::new(window, cx),
             worker: None,
             closing: false,
             settings: Settings::load(),
@@ -93,10 +99,27 @@ impl Glosser {
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
+        #[cfg(target_os = "macos")]
+        this.sync_tray();
         this.apply_theme(cx);
         this.inventory.set_exclusions(this.settings.exclude());
         this.refresh(cx);
         this
+    }
+
+    fn window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(target_os = "macos")]
+        if !self.closing && self.closes_to_tray() {
+            cx.hide();
+            return false;
+        }
+        self.request_close(cx)
+    }
+
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.request_close(cx) {
+            cx.quit();
+        }
     }
 
     fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -147,6 +170,15 @@ impl Glosser {
                     }
                 };
                 let previous = this.inventory.selected.clone();
+                if let mining::Event::Claimed(claim) = &event {
+                    #[cfg(target_os = "macos")]
+                    if !this.closing && matches!(this.miner, Miner::Active { .. }) {
+                        this.desktop
+                            .claimed(claim, this.settings.tray_notifications());
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = claim;
+                }
                 this.miner.apply(&mut this.inventory, event);
                 if finished && matches!(this.panel, Some(Panel::SigningOut)) {
                     this.finish_sign_out();
@@ -302,11 +334,12 @@ impl Glosser {
                 self.search.update(cx, |input, cx| input.focus(window, cx));
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
-            "w" | "q" if key.modifiers.secondary() => {
-                if self.request_close(cx) {
+            "w" if key.modifiers.secondary() => {
+                if self.window_close(cx) {
                     cx.quit();
                 }
             }
+            "q" if key.modifiers.secondary() => self.quit(cx),
             "up" | "down"
                 if self.panel.is_none() && self.editor.is_none() && !key.modifiers.shift =>
             {

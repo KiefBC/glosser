@@ -109,8 +109,65 @@ fn toggle(
 impl Glosser {
     fn general(&self, settings: &Settings, cx: &Context<Self>) -> Div {
         let quality = settings.connection_quality().clamp(1, 6);
-        column().gap_2().flex_none()
-            .child(heading("Appearance"))
+        let general = column().gap_2().flex_none();
+        #[cfg(target_os = "macos")]
+        let general = general
+            .child(heading("Menu bar and notifications"))
+            .when(self.desktop.available(), |el| {
+                el.child(toggle(
+                    "Keep mining when the window closes",
+                    "Reopen Twitch Glosser from the menu bar. Quit always stops mining.",
+                    settings.background_mining(),
+                    cx,
+                    Settings::set_background_mining,
+                ))
+            })
+            .when(!self.desktop.available(), |el| {
+                el.child(label(
+                    "Menu bar unavailable. Closing the window will quit.",
+                    13.,
+                    GOLD,
+                ))
+            })
+            .child(toggle(
+                "Drop notifications",
+                "Notify me when Twitch confirms a reward claim.",
+                settings.tray_notifications(),
+                cx,
+                Settings::set_tray_notifications,
+            ))
+            .child(
+                row()
+                    .gap_3()
+                    .child(
+                        label("Send test notification", 13., IRIS)
+                            .id("test-notification")
+                            .flex_none()
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_3()
+                            .py_1()
+                            .bg(rgb(SURFACE))
+                            .hover(|el| el.bg(rgb(LINE)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.desktop.test_alert();
+                                cx.notify();
+                            })),
+                    )
+                    .child(label(
+                        self.desktop.alert_status.message(),
+                        12.,
+                        if matches!(
+                            self.desktop.alert_status,
+                            crate::desktop::AlertStatus::Failed
+                        ) {
+                            GOLD
+                        } else {
+                            MUTED
+                        },
+                    )),
+            );
+        general.child(heading("Appearance"))
             .child(toggle("Dark mode","Use a dark background throughout the dashboard.", settings.dark_mode(),cx, Settings::set_dark_mode))
             .child(heading("Mining"))
             .child(toggle("Badge and emote drops","Include these rewards for linked games.", settings.enable_badges_emotes(),cx, Settings::set_enable_badges_emotes))

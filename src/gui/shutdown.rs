@@ -31,11 +31,7 @@ pub fn install(cx: &mut gpui::Context<crate::Glosser>) {
         let result = task.await;
         drop(runtime);
         if matches!(result, Ok(true)) {
-            let _ = this.update(cx, |this, cx| {
-                if this.request_close(cx) {
-                    cx.quit();
-                }
-            });
+            let _ = this.update(cx, crate::Glosser::quit);
         } else {
             eprintln!("Terminal interrupt listener stopped. Quit from the dashboard.");
         }

@@ -378,11 +378,18 @@ impl Glosser {
             Miner::Failed(message) => (*message, "Start mining", GOLD),
         };
         let mode = crate::priorities::mode_label(self.settings.priority_mode());
+        let heading = "Now mining";
+        #[cfg(target_os = "macos")]
+        let heading = if self.closes_to_tray() {
+            "Now mining  ·  Close to hide, ⌘Q to quit"
+        } else {
+            heading
+        };
         let mut info = column().min_w_0().flex_1().gap_1().child(
             row()
                 .gap_2()
                 .child(div().size(px(7.)).rounded_full().bg(rgb(tint)))
-                .child(label("Now mining", 12., tint).font_weight(FontWeight::SEMIBOLD)),
+                .child(label(heading, 12., tint).font_weight(FontWeight::SEMIBOLD)),
         );
         if let Miner::Active {
             current: Some(current),
@@ -526,6 +533,20 @@ impl Glosser {
         let loading = self.inventory.loading;
         let failed = self.inventory.error.is_some();
         let updated = self.inventory.snapshot.as_ref().map(|s| &s.updated_at);
+        let controls = row();
+        #[cfg(target_os = "macos")]
+        let controls = controls.when(self.desktop.available() && self.panel.is_none(), |el| {
+            el.child(
+                label("Hide", 13., MUTED)
+                    .id("hide-dashboard")
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|el| el.text_color(rgb(TEXT)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.hide())),
+            )
+        });
         row()
             .h(px(66.))
             .flex_none()
@@ -552,7 +573,11 @@ impl Glosser {
             .child(div().flex_1())
             .when_some(updated, |el, time| {
                 let prefix = if failed { "Last updated" } else { "Updated" };
-                el.child(label(format!("{prefix} {time}"), 12., MUTED).truncate())
+                el.child(
+                    label(format!("{prefix} {time}"), 12., MUTED)
+                        .min_w_0()
+                        .truncate(),
+                )
             })
             .when(
                 self.panel.is_none()
@@ -572,6 +597,7 @@ impl Glosser {
                     )
                 },
             )
+            .child(controls.flex_none())
             .when(self.panel.is_none(), |el| {
                 el.child(
                     label("Settings", 13., IRIS)
