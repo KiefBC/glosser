@@ -8,7 +8,7 @@ use crate::{
     Glosser,
 };
 use gpui::{
-    canvas, div, point, prelude::*, px, relative, rgb, Context, Div, FontWeight, PathBuilder,
+    canvas, div, point, prelude::*, px, relative, Context, Div, FontWeight, PathBuilder,
     SharedString, Window,
 };
 use gpui_component::{
@@ -24,6 +24,38 @@ const MUTED: u32 = 0xabaaba;
 const IRIS: u32 = 0xc0a4ff;
 const MINT: u32 = 0x72dfbf;
 const GOLD: u32 = 0xffc586;
+
+thread_local! {
+    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub(super) fn set_dark(dark: bool) {
+    DARK.set(dark);
+}
+
+fn rgb(color: u32) -> gpui::Rgba {
+    if DARK.get() {
+        return gpui::rgb(color);
+    }
+    gpui::rgb(match color {
+        INK => 0xffffff,
+        RAIL => 0xf6f6fb,
+        SURFACE => 0xe9e8f2,
+        LINE => 0xd4d3e2,
+        TEXT => 0x1d1b2e,
+        MUTED => 0x58576b,
+        IRIS => 0x643cba,
+        MINT => 0x087158,
+        GOLD => 0x904c0a,
+        0xd1bcff => 0x532ba0,
+        0x414151 => 0xd6d5e2,
+        0x352b4e => 0xece4ff,
+        0x645084 => 0xb4a0df,
+        0x352c27 => 0xffeedb,
+        0x211e30 => 0xf4efff,
+        other => other,
+    })
+}
 
 fn row() -> Div {
     div().flex().items_center()
@@ -794,5 +826,26 @@ impl Render for Glosser {
                         self.empty(has_data, cx)
                     })
             })
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    #[test]
+    fn light_and_dark_palettes_keep_text_readable() {
+        for dark in [true, false] {
+            set_dark(dark);
+            let brightness = |color| {
+                let c = rgb(color);
+                c.r * 0.21 + c.g * 0.72 + c.b * 0.07
+            };
+            for background in [INK, RAIL, SURFACE] {
+                assert_eq!(brightness(TEXT) > brightness(background), dark);
+                for foreground in [TEXT, MUTED, IRIS, GOLD, MINT] {
+                    assert!((brightness(foreground) - brightness(background)).abs() > 0.35);
+                }
+            }
+        }
     }
 }

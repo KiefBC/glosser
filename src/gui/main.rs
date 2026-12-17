@@ -89,6 +89,7 @@ impl Glosser {
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
+        this.apply_theme(cx);
         this.inventory.set_exclusions(this.settings.exclude());
         this.refresh(cx);
         this
@@ -224,6 +225,20 @@ impl Glosser {
         cx.notify();
     }
 
+    fn apply_theme(&self, cx: &mut Context<Self>) {
+        let dark = self.settings.dark_mode();
+        view::set_dark(dark);
+        Theme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            None,
+            cx,
+        );
+    }
+
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else {
             return;
@@ -240,9 +255,10 @@ impl Glosser {
         if proxy.as_deref() != editor.draft.proxy() {
             editor.draft.set_proxy(proxy);
         }
-        match self.miner.save_settings(&mut editor.draft) {
+        match self.miner.save_settings(&self.settings, &mut editor.draft) {
             Ok(()) => {
                 self.settings = self.editor.take().unwrap().draft;
+                self.apply_theme(cx);
                 self.inventory.set_exclusions(self.settings.exclude());
                 self.reveal_selection();
             }
@@ -318,7 +334,6 @@ impl Glosser {
 fn main() {
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         gpui_component::init(cx);
-        Theme::change(ThemeMode::Dark, None, cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

@@ -110,6 +110,8 @@ impl Glosser {
     fn general(&self, settings: &Settings, cx: &Context<Self>) -> Div {
         let quality = settings.connection_quality().clamp(1, 6);
         column().gap_2().flex_none()
+            .child(heading("Appearance"))
+            .child(toggle("Dark mode","Use a dark background throughout the dashboard.", settings.dark_mode(),cx, Settings::set_dark_mode))
             .child(heading("Mining"))
             .child(toggle("Badge and emote drops","Include these rewards for linked games.", settings.enable_badges_emotes(),cx, Settings::set_enable_badges_emotes))
             .child(toggle("Check stream eligibility","Check each channel for available drops. Finding a stream may take longer.",settings.available_drops_check(),cx,Settings::set_available_drops_check))

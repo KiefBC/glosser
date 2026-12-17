@@ -432,3 +432,13 @@ async fn changing_mining_settings_rebuilds_discovery_and_http_session() {
     timeout(LIMIT, observer).await.unwrap().unwrap();
     release(&twitch).await;
 }
+
+#[test]
+fn appearance_only_changes_do_not_interrupt_mining() {
+    let (miner, mut commands, _cancel) = worker();
+    let mut current = Settings::load();
+    let mut draft = current.clone();
+    current.set_dark_mode(!draft.dark_mode());
+    miner.save_settings(&current, &mut draft).unwrap();
+    assert!(commands.try_recv().is_err());
+}

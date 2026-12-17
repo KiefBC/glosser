@@ -340,9 +340,16 @@ impl Miner {
         !matches!(self, Self::Stopping)
     }
 
-    pub fn save_settings(&self, draft: &mut Settings) -> Outcome {
+    pub fn save_settings(&self, current: &Settings, draft: &mut Settings) -> Outcome {
+        let reselect = current.priority() != draft.priority()
+            || current.priority_mode() != draft.priority_mode()
+            || current.exclude() != draft.exclude()
+            || current.available_drops_check() != draft.available_drops_check()
+            || current.enable_badges_emotes() != draft.enable_badges_emotes()
+            || current.proxy() != draft.proxy()
+            || current.connection_quality() != draft.connection_quality();
         let permit = match self {
-            Self::Active { session, .. } => Some(
+            Self::Active { session, .. } if reselect => Some(
                 session
                     .commands
                     .try_reserve()
