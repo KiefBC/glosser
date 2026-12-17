@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use parking_lot::RwLock;
+use futures::{stream, StreamExt};
 use reqwest::{Client, cookie::Jar, StatusCode};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1431,6 +1432,17 @@ impl GqlTransport {
         Ok(channels)
     }
 
+    fn channel_batches(
+        &self,
+        operations: Vec<GQLOperation>,
+    ) -> impl futures::Stream<Item = serde_json::Value> + '_ {
+        stream::iter(operations)
+            .chunks(20)
+            .map(|batch| self.send_batch(batch))
+            .buffer_unordered(5)
+            .flat_map(|rows| stream::iter(rows.into_iter().flatten()))
+    }
+
     async fn bulk_check_online(
         &self,
         twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
@@ -1451,63 +1463,34 @@ impl GqlTransport {
         }
         debug!("bulk_check_online: collected {} stream_gql ops", stream_gql_ops.len());
 
-        let mut acl_streams_map: std::collections::HashMap<i64, serde_json::Value> = std::collections::HashMap::new();
-
-        // Chunk the operations and execute sequentially
-        let stream_gql_chunks: Vec<Vec<GQLOperation>> = crate::utils::chunk(&stream_gql_ops, 20);
-        let _dbg_chunk_start = std::time::Instant::now();
-        let _dbg_total = stream_gql_chunks.len();
-        
-        for (dbg_i, chunk) in stream_gql_chunks.into_iter().enumerate() {
-            if dbg_i % 20 == 0 {
-                debug!(
-                    "bulk_check_online chunk {}/{} elapsed={:.1}s",
-                    dbg_i + 1,
-                    _dbg_total,
-                    _dbg_chunk_start.elapsed().as_secs_f64()
-                );
-            }
-            for row in self.send_batch(chunk).await.into_iter().flatten() {
-                if let Some(user) = row.pointer("/data/user") {
-                    if let Some(id) = channel_id(user) {
-                        acl_streams_map.insert(id, user.clone());
-                    }
+        let mut acl_streams_map = HashMap::new();
+        let mut streams = self.channel_batches(stream_gql_ops);
+        while let Some(mut row) = streams.next().await {
+            if let Some(user) = row.pointer_mut("/data/user") {
+                if let Some(id) = channel_id(user) {
+                    acl_streams_map.insert(id, user.take());
                 }
             }
         }
 
-        // If available_drops_check is enabled, fetch available drops for online channels
-        let mut acl_available_drops_map: std::collections::HashMap<i64, Vec<serde_json::Value>> = std::collections::HashMap::new();
-        
+        let mut acl_available_drops_map = HashMap::new();
         if available_drops_check {
-            let available_gql_ops: Vec<GQLOperation> = acl_streams_map
+            let queries = gql_queries();
+            let query = &queries["AvailableDrops"];
+            let operations = acl_streams_map
                 .iter()
-                .filter_map(|(channel_id, channel_data)| {
-                    if channel_data["stream"].is_object() {
-                        let query = &crate::constants::gql_queries()["AvailableDrops"];
-                        Some(
-                            GQLOperation::new(&query.operation_name, "")
-                                .with_query_hash(&query.sha256)
-                                .with_variables(serde_json::json!({
-                                    "channelID": channel_id.to_string()
-                                }))
-                        )
-                    } else {
-                        None
-                    }
+                .filter(|(_, user)| user["stream"].is_object())
+                .map(|(id, _)| {
+                    GQLOperation::from_persisted(query)
+                        .with_variables(serde_json::json!({"channelID": id.to_string()}))
                 })
                 .collect();
-
-            if !available_gql_ops.is_empty() {
-                let available_gql_chunks: Vec<Vec<GQLOperation>> = crate::utils::chunk(&available_gql_ops, 20);
-                
-                for chunk in available_gql_chunks {
-                    for row in self.send_batch(chunk).await.into_iter().flatten() {
-                        if let Some(channel) = row.pointer("/data/channel") {
-                            if let Some(id) = channel_id(channel) {
-                                let drops = channel["viewerDropCampaigns"].as_array().cloned().unwrap_or_default();
-                                acl_available_drops_map.insert(id, drops);
-                            }
+            let mut available = self.channel_batches(operations);
+            while let Some(mut row) = available.next().await {
+                if let Some(channel) = row.pointer_mut("/data/channel") {
+                    if let Some(id) = channel_id(channel) {
+                        if let Some(drops) = channel["viewerDropCampaigns"].as_array_mut() {
+                            acl_available_drops_map.insert(id, std::mem::take(drops));
                         }
                     }
                 }
@@ -1515,17 +1498,14 @@ impl GqlTransport {
         }
 
         for channel_arc in channels {
-            let channel_id = {
-                let channel = channel_arc.lock().await;
-                channel.id
-            };
-            
+            let mut channel = channel_arc.lock().await;
+            let channel_id = channel.id;
             if let Some(channel_data) = acl_streams_map.get(&channel_id) {
                 let available_drops = acl_available_drops_map
                     .get(&channel_id)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                channel_arc.lock().await.external_update(twitch, channel_data, available_drops);
+                channel.external_update(twitch, channel_data, available_drops);
             }
         }
 

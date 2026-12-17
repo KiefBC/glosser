@@ -719,9 +719,9 @@ impl Channel {
     }
 
     pub fn stream_gql(&self) -> crate::core::twitch::GQLOperation {
-        let query = &crate::constants::gql_queries()["GetStreamInfo"];
-        crate::core::twitch::GQLOperation::new(&query.operation_name, "")
-            .with_query_hash(&query.sha256)
+        static QUERY: std::sync::LazyLock<crate::constants::GQLPersistedQuery> =
+            std::sync::LazyLock::new(|| crate::constants::gql_queries().remove("GetStreamInfo").unwrap());
+        crate::core::twitch::GQLOperation::from_persisted(&QUERY)
             .with_variables(serde_json::json!({
                 "channel": self.login
             }))

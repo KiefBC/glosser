@@ -624,3 +624,108 @@ async fn verified_authentication_wakes_existing_subscribers() {
     assert!(client.get_auth().await.unwrap().is_logged_in());
     assert!(futures::poll!(&mut waiting).is_ready());
 }
+
+#[tokio::test]
+async fn channel_discovery_overlaps_batches_and_cancels_without_detached_requests() {
+    let twitch = client();
+    let server = MockServer::start().await;
+    let (sent, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            let ops = req.body_json::<Vec<Value>>().unwrap();
+            sent.send(ops.len()).unwrap();
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
+        })
+        .mount(&server)
+        .await;
+    let transport = {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.gql_limiter = Arc::new(RateLimiter::new(100, 1));
+        c.gql_transport().await.unwrap()
+    };
+    let mut channels: Vec<_> = (1..=120)
+        .map(|id| {
+            Arc::new(Mutex::new(Channel::new(
+                twitch.clone(),
+                id,
+                id.to_string(),
+                None,
+                true,
+            )))
+        })
+        .collect();
+    {
+        let check = transport.bulk_check_online(&twitch, &mut channels, false);
+        tokio::pin!(check);
+        tokio::select! {
+            _ = &mut check => panic!("unexpected response"),
+            result = tokio::time::timeout(Duration::from_secs(2),async {
+                for _ in 0..5 {
+                    assert_eq!(calls.recv().await,Some(20));
+                }
+            }) => result.expect("independent channel batches ran sequentially"),
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), calls.recv())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn out_of_order_batches_preserve_online_status_and_per_channel_drops() {
+    let twitch = client();
+    drop_tests::watching(&twitch).await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            let ops = req.body_json::<Vec<Value>>().unwrap();
+            assert!((1..=20).contains(&ops.len()));
+            let mut rows = Vec::new();
+            for op in &ops {
+                if let Some(login) = op["variables"]["channel"].as_str() {
+                    let id = login.parse::<i64>().unwrap();
+                    let stream = (id != 1).then(|| json!({"id":id,"viewersCount":id}));
+                    rows.push(json!({"data":{"user":{"id":login, "stream":stream, "broadcastSettings":{}}}}));
+                } else {
+                    let id = op["variables"]["channelID"].as_str().unwrap();
+                    assert_ne!(id,"1");
+                    let drops = (id == "42").then(|| json!([{"id":"campaign"}]));
+                    rows.push(json!({"data":{"channel":{"id":id,"viewerDropCampaigns":drops}}}));
+                }
+            }
+            let delay = if ops.len() == 20 { 60 } else { 0 };
+            ResponseTemplate::new(200).set_delay(Duration::from_millis(delay)).set_body_json(rows)
+        })
+        .expect(6)
+        .mount(&server).await;
+    let transport = {
+        let mut c = twitch.lock().await;
+        c.settings.write().set_available_drops_check(true);
+        c.gql_endpoint = server.uri();
+        c.gql_limiter = Arc::new(RateLimiter::new(10, 1));
+        c.gql_transport().await.unwrap()
+    };
+    let mut channels: Vec<_> = (1..=42)
+        .map(|id| {
+            Arc::new(Mutex::new(Channel::new(
+                twitch.clone(),
+                id,
+                id.to_string(),
+                None,
+                true,
+            )))
+        })
+        .collect();
+    transport
+        .bulk_check_online(&twitch, &mut channels, true)
+        .await
+        .unwrap();
+    for channel in channels {
+        let channel = channel.lock().await;
+        assert_eq!(channel.viewers(), (channel.id != 1).then_some(channel.id));
+        assert_eq!(channel.drops_enabled(), channel.id == 42);
+    }
+}
