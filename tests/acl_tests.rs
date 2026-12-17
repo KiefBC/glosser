@@ -589,6 +589,7 @@ async fn test_update_stream_completes_without_reentrant_deadlock() {
     {
         let mut guard = client.lock().await;
         guard.gql_endpoint = format!("{}/gql", server.uri());
+        guard.settings.write().set_available_drops_check(false);
     }
 
     // Start offline so `update_stream` transitions None -> Some and takes the
