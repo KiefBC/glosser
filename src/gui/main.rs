@@ -3,6 +3,8 @@ mod inventory;
 mod mining;
 mod model;
 mod priorities;
+#[cfg(unix)]
+mod shutdown;
 mod view;
 
 use account::{Panel, Source};
@@ -53,6 +55,8 @@ impl Glosser {
         })
         .detach();
 
+        #[cfg(unix)]
+        shutdown::install(cx);
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |this, cx| this.request_close(cx))
