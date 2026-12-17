@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod browser;
+
 use crate::{Glosser, Inventory, Miner};
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
@@ -14,6 +17,9 @@ use twitch_miner::{
 use url::Url;
 
 type Result<T> = std::result::Result<T, &'static str>;
+const DENIED: &str = "Twitch did not authorize sign-in. You can try again.";
+const EXPIRED: &str = "Sign-in expired. Open Twitch again for a fresh link.";
+const LOGIN_LIMIT: Duration = Duration::from_secs(300);
 const INVALID: &str = "Paste the complete return URL from this Twitch sign-in.";
 const VERIFY: &str = "Twitch could not verify this sign-in. Please try again.";
 const COOKIES: &str = "./cookies";
@@ -61,7 +67,7 @@ impl Login {
         }
     }
 
-    pub fn open(&self) -> Result<()> {
+    fn authorize_url(&self) -> Url {
         let mut url = Url::parse("https://id.twitch.tv/oauth2/authorize").unwrap();
         url.query_pairs_mut()
             .append_pair("client_id", &client_type::android_app().client_id)
@@ -70,18 +76,37 @@ impl Login {
             .append_pair("scope", "")
             .append_pair("force_verify", "true")
             .append_pair("state", &self.state);
-        webbrowser::open(url.as_str()).map_err(|_| "Could not open your browser. Try again.")
+        url
+    }
+
+    pub fn open(&self) -> Result<()> {
+        webbrowser::open(self.authorize_url().as_str())
+            .map_err(|_| "Could not open your browser. Try again.")
     }
 
     pub fn check(&self, address: &str) -> Result<String> {
-        if self.started.elapsed() >= Duration::from_secs(300) {
-            return Err("Sign-in expired. Open Twitch again for a fresh link.");
+        if self.started.elapsed() >= LOGIN_LIMIT {
+            return Err(EXPIRED);
         }
         callback(address, &self.state)
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
+    fn redirect(&self, address: &str) -> Option<Result<String>> {
+        if self.started.elapsed() >= LOGIN_LIMIT {
+            return Some(Err(EXPIRED));
+        }
+        let url = return_url(address).ok()?;
+        if url.query_pairs().any(|(key, _)| key == "error") {
+            let mut states = url.query_pairs().filter(|(k, _)| k == "state");
+            return (states.next()?.1 == self.state && states.next().is_none())
+                .then_some(Err(DENIED));
+        }
+        checked_token(&url, &self.state).ok().map(Ok)
+    }
 }
 
-fn callback(address: &str, state: &str) -> Result<String> {
+fn return_url(address: &str) -> Result<Url> {
     let url = Url::parse(address.trim()).map_err(|_| INVALID)?;
     if url.origin().ascii_serialization() != "https://www.twitch.tv"
         || !url.username().is_empty()
@@ -90,6 +115,14 @@ fn callback(address: &str, state: &str) -> Result<String> {
     {
         return Err(INVALID);
     }
+    Ok(url)
+}
+
+fn callback(address: &str, state: &str) -> Result<String> {
+    checked_token(&return_url(address)?, state)
+}
+
+fn checked_token(url: &Url, state: &str) -> Result<String> {
     let mut token = None;
     let mut received = None;
     for (key, value) in url::form_urlencoded::parse(url.fragment().ok_or(INVALID)?.as_bytes()) {
@@ -196,6 +229,11 @@ fn store(path: &Path, session: Option<(&str, i64)>) -> Result<()> {
 }
 
 pub enum Panel {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Browser {
+        _worker: browser::Worker,
+        _completion: gpui::Task<()>,
+    },
     Login {
         login: Login,
         input: Entity<InputState>,
@@ -207,9 +245,19 @@ pub enum Panel {
     SigningOut,
 }
 
+impl Panel {
+    pub fn cancellable(&self) -> bool {
+        !matches!(self, Self::Verifying | Self::SigningOut)
+    }
+}
+
 impl Glosser {
     pub fn account_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing || self.inventory.loading || self.editor.is_some() {
+        if self.closing
+            || self.inventory.loading
+            || self.editor.is_some()
+            || !matches!(self.panel, None | Some(Panel::Failed(_)))
+        {
             return;
         }
         self.focus.focus(window);
@@ -219,26 +267,66 @@ impl Glosser {
             self.source = Source::Environment;
             self.refresh(cx);
         } else {
-            let login = Login::new();
-            let error = login.open().err();
-            let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Paste the full Twitch return URL")
-            });
-            cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_login(cx);
-                }
-            })
-            .detach();
-            input.update(cx, |state, cx| state.focus(window, cx));
-            self.panel = Some(Panel::Login {
-                login,
-                input,
-                error,
-            });
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                self.panel = Some(self.browser_login(cx).unwrap_or_else(Panel::Failed));
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            self.manual_login(window, cx);
         }
+        cx.notify();
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn browser_login(&self, cx: &mut Context<Self>) -> Result<Panel> {
+        let (worker, result) = browser::Worker::start()?;
+        let completion = cx.spawn(async move |this, cx| {
+            let outcome = result
+                .await
+                .unwrap_or(Err("The sign-in window stopped unexpectedly."));
+            let _ = this.update(cx, |this, cx| {
+                if this.closing || !matches!(this.panel, Some(Panel::Browser { .. })) {
+                    return;
+                }
+                match outcome {
+                    Ok(access) => this.verify_login(access, cx),
+                    Err(message) => {
+                        this.panel = Some(Panel::Failed(message));
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        Ok(Panel::Browser {
+            _worker: worker,
+            _completion: completion,
+        })
+    }
+
+    pub fn manual_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source != Source::SignedOut || self.closing {
+            return;
+        }
+        self.panel = None;
+        let login = Login::new();
+        let error = login.open().err();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Paste the full Twitch return URL")
+        });
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit_login(cx);
+            }
+        })
+        .detach();
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.panel = Some(Panel::Login {
+            login,
+            input,
+            error,
+        });
         cx.notify();
     }
 
@@ -259,6 +347,10 @@ impl Glosser {
             }
             Ok(token) => token,
         };
+        self.verify_login(access, cx);
+    }
+
+    fn verify_login(&mut self, access: String, cx: &mut Context<Self>) {
         self.panel = Some(Panel::Verifying);
         cx.notify();
         let settings = self.settings.clone();

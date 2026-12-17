@@ -112,3 +112,49 @@ fn unreadable_cookie_data_is_never_overwritten() {
     std::fs::remove_file(path).unwrap();
     assert!(result.is_err());
 }
+
+#[test]
+fn dedicated_and_manual_login_use_one_time_authorization_requests() {
+    let login = Login::new();
+    let url = login.authorize_url();
+    assert_eq!(url.origin().ascii_serialization(), "https://id.twitch.tv");
+    assert_eq!(url.path(), "/oauth2/authorize");
+    let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(params["redirect_uri"], "https://www.twitch.tv/");
+    assert_eq!(params["state"], login.state);
+    let address = format!(
+        "https://www.twitch.tv/#access_token=example&state={}",
+        login.state
+    );
+    assert_eq!(login.check(&address).unwrap(), "example");
+    assert!(Login::new().check(&address).is_err());
+    let expired = Login {
+        started: Instant::now() - Duration::from_secs(301),
+        ..login
+    };
+    assert!(expired.check(&address).is_err());
+}
+
+#[test]
+fn only_a_matching_twitch_denial_ends_the_login() {
+    let login = Login::new();
+    for prefix in ["https://www.twitch.tv/", "https://not-twitch.invalid/"] {
+        let denial = format!("{prefix}?error=access_denied&state={}", login.state);
+        assert_eq!(
+            login.redirect(&denial),
+            (prefix == "https://www.twitch.tv/").then_some(Err(DENIED))
+        );
+    }
+    assert!(login
+        .redirect("https://www.twitch.tv/?error=access_denied&state=other")
+        .is_none());
+    assert!(login
+        .redirect("https://www.twitch.tv/#access_token=test&state=wrong")
+        .is_none());
+    assert!(login.redirect("https://www.twitch.tv/login").is_none());
+    let valid = format!(
+        "https://www.twitch.tv/#access_token=test&state={}",
+        login.state
+    );
+    assert_eq!(login.redirect(&valid), Some(Ok("test".into())));
+}

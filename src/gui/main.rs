@@ -67,6 +67,7 @@ impl Glosser {
                 .unwrap_or(true)
         });
         cx.on_app_quit(|this, _| {
+            this.panel = None;
             this.miner.stop();
             if let Some(worker) = this.worker.take() {
                 worker.finish();
@@ -315,7 +316,7 @@ impl Glosser {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         match key.key.as_str() {
-            "escape" if matches!(self.panel, Some(Panel::Login { .. } | Panel::Confirm(_))) => {
+            "escape" if self.panel.as_ref().is_some_and(Panel::cancellable) => {
                 self.panel = None;
                 cx.notify();
             }

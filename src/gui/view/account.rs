@@ -42,17 +42,29 @@ impl Glosser {
                 .child(title("Sign in to Twitch"))
                 .child(label("Connect your account to see linked campaigns, choose games and track rewards.",14.,MUTED))
                 .child(row().child(button("Sign in with Twitch",true,cx,Self::account_action))),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            Some(Panel::Browser { .. }) => content
+                .child(title("Finish signing in on Twitch"))
+                .child(label("Sign in to Twitch in the separate window and complete any security checks. The window will close automatically. No need to copy the URL.",14.,TEXT))
+                .child(row().gap_2()
+                    .child(Spinner::new().small().color(rgb(IRIS).into()))
+                    .child(label("Waiting for Twitch · 5-minute limit",13.,MUTED)))
+                .child(row().gap_2()
+                    .child(button("Use default browser",false,cx,Self::manual_login))
+                    .child(div().flex_1()).child(cancel())),
             Some(Panel::Login {input,error,..}) => content
                 .child(title("Finish signing in"))
                 .child(label("Sign in on Twitch in your browser. Copy the entire URL from the address bar after Twitch returns you to its home page.",14.,TEXT))
                 .child(label("The URL contains your access token. Paste it only here and clear your clipboard afterward.",13.,GOLD))
                 .child(Input::new(input).bg(rgb(INK)))
                 .when_some(*error,|el,msg|el.child(label(msg,13.,GOLD)))
-                .child(row().gap_2().child(button("Open Twitch again",false,cx,Self::account_action))
+                .child(row().gap_2().child(button("Open Twitch again",false,cx,Self::manual_login))
                     .child(div().flex_1()).child(cancel()).child(button("Continue",true,cx,|this,_,cx|this.submit_login(cx)))),
             Some(Panel::Failed(error))=>content.child(title("Sign-in failed"))
                 .child(label(*error,14.,GOLD))
-                .child(row().gap_2().child(cancel()).child(button("Try again",true,cx,Self::account_action))),
+                .child(row().gap_2()
+                    .when(cfg!(any(target_os="macos",target_os="linux")),|el|el.child(button("Use default browser",false,cx,Self::manual_login)))
+                    .child(div().flex_1()).child(cancel()).child(button("Try again",true,cx,Self::account_action))),
             Some(Panel::Confirm(error))=>content.child(title("Sign out of Twitch Glosser?"))
                 .child(label(if self.source==Source::Environment {
                     "This disconnects the app until you sign in again or restart. Your environment token stays unchanged."
