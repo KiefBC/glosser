@@ -1,7 +1,15 @@
 use crate::inventory::Inventory;
 use twitch_miner::{constants::PriorityMode, settings::Settings};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Priorities,
+    Exclusions,
+}
+
 pub struct Editor {
+    pub section: Section,
     pub draft: Settings,
     pub error: Option<&'static str>,
 }
@@ -55,6 +63,24 @@ pub fn validate(settings: &Settings, inventory: &Inventory) -> Result<(), &'stat
     Ok(())
 }
 
+pub fn proxy_value(text: &str) -> Result<Option<String>, &'static str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(url) = url::Url::parse(text) {
+        if matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+        {
+            return Ok(Some(text.into()));
+        }
+    }
+    Err("Enter an HTTP or HTTPS proxy, or clear the field.")
+}
+
 pub fn swap(settings: &mut Settings, game: &str, neighbor: &str) {
     let mut priorities = settings.priority().to_vec();
     let index = |name: &str| priorities.iter().position(|g| g == name);
@@ -68,6 +94,26 @@ pub fn swap(settings: &mut Settings, game: &str, neighbor: &str) {
 mod tests {
     use super::*;
     use crate::model::{Campaign, Dashboard};
+
+    #[test]
+    fn proxy_requires_an_http_host_and_can_be_cleared() {
+        assert_eq!(proxy_value("  ").unwrap(), None);
+        assert_eq!(
+            proxy_value(" https://example.com:8888 ")
+                .unwrap()
+                .as_deref(),
+            Some("https://example.com:8888")
+        );
+        for invalid in [
+            "file:///tmp",
+            "localhost:80",
+            "http://",
+            "http://example.com/a",
+            "http://host:bad",
+        ] {
+            assert!(proxy_value(invalid).is_err());
+        }
+    }
 
     #[test]
     fn ranks_unique_linked_games_and_preserves_unavailable_preferences() {

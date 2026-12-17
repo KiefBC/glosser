@@ -394,3 +394,41 @@ fn worker_failure_is_reported_after_join() {
     let worker = Worker(std::thread::spawn(|| panic!("worker failed")));
     assert!(matches!(worker.finish(), Event::Finished(Err(_))));
 }
+
+#[tokio::test]
+async fn changing_mining_settings_rebuilds_discovery_and_http_session() {
+    let twitch = watching().await;
+    let changes = twitch.lock().await.subscribe_updates();
+    let (mut miner, commands, _cancel) = worker();
+    let (send, mut events) = mpsc::channel(4);
+    let observer = tokio::spawn({
+        let twitch = twitch.clone();
+        async move { observe(&twitch, commands, changes, &send).await }
+    });
+    let mut draft = Settings::load();
+    draft.set_exclude(["Example".to_string()].into());
+    draft.set_available_drops_check(true);
+    draft.set_enable_badges_emotes(true);
+    draft.set_proxy(Some("http://127.0.0.1:9999".into()));
+    twitch.lock().await.session = Some(reqwest::Client::new());
+    let Miner::Active { session, .. } = &miner else {
+        panic!()
+    };
+    session
+        .commands
+        .try_send(Command::Apply(Box::new(draft)))
+        .unwrap();
+    timeout(LIMIT, events.recv()).await.unwrap().unwrap();
+    {
+        let client = twitch.lock().await;
+        assert!(client.session.is_none());
+        assert_eq!(client.state(), State::GamesUpdate);
+        let settings = client.settings.read();
+        assert!(settings.is_excluded("Example"));
+        assert!(settings.available_drops_check());
+        assert!(settings.enable_badges_emotes());
+    }
+    miner.stop();
+    timeout(LIMIT, observer).await.unwrap().unwrap();
+    release(&twitch).await;
+}

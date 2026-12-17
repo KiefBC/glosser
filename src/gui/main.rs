@@ -25,6 +25,8 @@ struct Glosser {
     settings: Settings,
     editor: Option<priorities::Editor>,
     priority_scroll: ScrollHandle,
+    proxy: Entity<InputState>,
+    exclusion: Entity<InputState>,
     search: Entity<InputState>,
     focus: FocusHandle,
     list_scroll: ScrollHandle,
@@ -70,11 +72,18 @@ impl Glosser {
             settings: Settings::load(),
             editor: None,
             priority_scroll: ScrollHandle::new(),
+            proxy: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("No custom proxy")
+            }),
+            exclusion: cx.new(|cx| InputState::new(window, cx).placeholder("Exact game name")),
             search,
             focus,
             list_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
+        this.inventory.set_exclusions(this.settings.exclude());
         this.refresh(cx);
         this
     }
@@ -170,6 +179,62 @@ impl Glosser {
             });
         })
         .detach();
+    }
+
+    fn open_settings(
+        &mut self,
+        section: priorities::Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus.focus(window);
+        self.priority_scroll.set_offset(Default::default());
+        if let Some(editor) = &mut self.editor {
+            editor.section = section;
+        } else {
+            self.proxy.update(cx, |input, cx| {
+                input.set_value(
+                    self.settings.proxy().unwrap_or_default().to_owned(),
+                    window,
+                    cx,
+                )
+            });
+            self.exclusion
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.editor = Some(priorities::Editor {
+                section,
+                draft: self.settings.clone(),
+                error: None,
+            });
+        }
+        cx.notify();
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let proxy = match priorities::proxy_value(&self.proxy.read(cx).value()) {
+            Ok(proxy) => proxy,
+            Err(message) => {
+                editor.section = priorities::Section::General;
+                editor.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        if proxy.as_deref() != editor.draft.proxy() {
+            editor.draft.set_proxy(proxy);
+        }
+        match self.miner.save_settings(&mut editor.draft) {
+            Ok(()) => {
+                self.settings = self.editor.take().unwrap().draft;
+                self.inventory.set_exclusions(self.settings.exclude());
+                self.reveal_selection();
+            }
+            Err(message) => editor.error = Some(message),
+        }
+        cx.notify();
     }
 
     fn reveal_selection(&self) {

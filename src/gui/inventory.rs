@@ -30,6 +30,7 @@ pub struct Inventory {
     pub filter: Filter,
     pub selected: Option<String>,
     query: String,
+    excluded: std::collections::HashSet<String>,
 }
 
 impl Inventory {
@@ -53,12 +54,18 @@ impl Inventory {
         }
     }
 
+    pub fn set_exclusions(&mut self, excluded: &std::collections::HashSet<String>) {
+        self.excluded.clone_from(excluded);
+        self.reselect();
+    }
+
     pub fn visible(&self) -> impl Iterator<Item = &Campaign> {
         self.snapshot
             .iter()
             .flat_map(|d| &d.campaigns)
             .filter(|campaign| {
-                (self.filter == Filter::All || self.filter.label() == campaign.status)
+                !self.excluded.contains(&campaign.game)
+                    && (self.filter == Filter::All || self.filter.label() == campaign.status)
                     && (self.query.is_empty()
                         || campaign.name.to_lowercase().contains(&self.query)
                         || campaign.game.to_lowercase().contains(&self.query)
@@ -150,6 +157,19 @@ mod tests {
         state.change_filter(Filter::All);
         state.search("B Invitational");
         assert_eq!(state.visible().count(), 0);
+    }
+
+    #[test]
+    fn excluding_a_game_moves_selection_and_restoring_it_needs_no_refresh() {
+        let mut state = Inventory::default();
+        state.finish(Ok(snapshot()));
+        state.set_exclusions(&["B".into()].into());
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        state.change_filter(Filter::Active);
+        state.search("B Invitational");
+        assert_eq!(state.visible().count(), 0);
+        state.set_exclusions(&Default::default());
+        assert_eq!(state.selected.as_deref(), Some("B"));
     }
 
     #[test]

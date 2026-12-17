@@ -336,7 +336,8 @@ impl Glosser {
     fn mining_bar(&self, cx: &Context<Self>) -> Div {
         let active = matches!(self.miner, Miner::Active { .. });
         let ready = crate::priorities::validate(&self.settings, &self.inventory);
-        let enabled = active || (self.miner.can_start(&self.inventory) && ready.is_ok());
+        let enabled = active
+            || (self.editor.is_none() && self.miner.can_start(&self.inventory) && ready.is_ok());
         let (message, button, tint) = match &self.miner {
             Miner::Stopped => ("Not mining", "Start mining", MUTED),
             Miner::Active { status, .. } => (status.as_str(), "Stop mining", MINT),
@@ -443,19 +444,15 @@ impl Glosser {
                                     .bg(rgb(SURFACE))
                                     .border_1()
                                     .border_color(rgb(LINE))
-                                    .when(self.editor.is_none(), |el| {
-                                        el.cursor_pointer().hover(|el| el.bg(rgb(LINE))).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.focus.focus(window);
-                                                this.priority_scroll.set_offset(Default::default());
-                                                this.editor = Some(crate::priorities::Editor {
-                                                    draft: this.settings.clone(),
-                                                    error: None,
-                                                });
-                                                cx.notify();
-                                            }),
+                                    .cursor_pointer()
+                                    .hover(|el| el.bg(rgb(LINE)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_settings(
+                                            crate::priorities::Section::Priorities,
+                                            window,
+                                            cx,
                                         )
-                                    })
+                                    }))
                                     .child(label("Priorities", 13., IRIS)),
                             )
                             .child(
@@ -524,6 +521,20 @@ impl Glosser {
                 let prefix = if failed { "Last updated" } else { "Updated" };
                 el.child(label(format!("{prefix} {time}"), 12., MUTED).truncate())
             })
+            .child(
+                label("Settings", 13., IRIS)
+                    .id("settings")
+                    .px_3()
+                    .py_1()
+                    .flex_none()
+                    .rounded_md()
+                    .bg(rgb(SURFACE))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(LINE)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::priorities::Section::General, window, cx)
+                    })),
+            )
             .child(
                 row()
                     .id("refresh")
@@ -640,7 +651,7 @@ impl Glosser {
             (
                 IconName::Search,
                 "No matching campaigns",
-                "Try another game, campaign or drop name.",
+                "Try another search or check Exclusions in Settings.",
             )
         } else if self.inventory.loading {
             (
@@ -727,7 +738,7 @@ impl Render for Glosser {
                 },
             )
             .child(if let Some(editor) = &self.editor {
-                self.priority_editor(editor, cx)
+                self.settings_editor(editor, cx)
             } else {
                 div()
                     .flex()

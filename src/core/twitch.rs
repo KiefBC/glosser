@@ -774,11 +774,17 @@ impl TwitchClient {
         }
 
         // Create HTTP client
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .cookie_provider(cookie_jar)
-            .user_agent(&self.client_type.user_agent)
-            .timeout(Duration::from_secs(60))
-            .connect_timeout(Duration::from_secs(30))
+            .user_agent(&self.client_type.user_agent);
+        let settings = self.settings.read();
+        let quality = u64::from(settings.connection_quality().clamp(1, 6));
+        if let Some(proxy) = settings.proxy().filter(|value| !value.is_empty()) {
+            builder = builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| anyhow::anyhow!("Invalid HTTP proxy"))?);
+        }
+        let client = builder
+            .timeout(Duration::from_secs(10 * quality))
+            .connect_timeout(Duration::from_secs(5 * quality))
             .build()
             .context("Failed to build HTTP client")?;
 

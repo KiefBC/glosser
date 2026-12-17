@@ -184,10 +184,17 @@ async fn observe(
         tokio::select! {
             command = commands.recv() => {
                 let Some(command) = command else { return };
-                let client = twitch.lock().await;
+                let mut client = twitch.lock().await;
                 match command {
                     Command::Refresh => client.change_state(State::InventoryFetch),
                     Command::Apply(settings) => {
+                        let network_changed = {
+                            let old = client.settings.read();
+                            old.proxy() != settings.proxy() || old.connection_quality() != settings.connection_quality()
+                        };
+                        if network_changed {
+                            client.session = None;
+                        }
                         *client.settings.write() = *settings;
                         if !matches!(client.state(), State::InventoryFetch | State::GamesUpdate | State::Exit) {
                             client.change_state(State::GamesUpdate);
@@ -333,7 +340,7 @@ impl Miner {
         !matches!(self, Self::Stopping)
     }
 
-    pub fn save_priorities(&self, draft: &mut Settings) -> Outcome {
+    pub fn save_settings(&self, draft: &mut Settings) -> Outcome {
         let permit = match self {
             Self::Active { session, .. } => Some(
                 session
@@ -343,9 +350,7 @@ impl Miner {
             ),
             _ => None,
         };
-        draft
-            .save(false)
-            .map_err(|_| "Could not save game priorities.")?;
+        draft.save(false).map_err(|_| "Could not save settings.")?;
         if let Some(permit) = permit {
             permit.send(Command::Apply(Box::new(draft.clone())));
         }
