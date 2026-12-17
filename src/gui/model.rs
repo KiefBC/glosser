@@ -22,6 +22,7 @@ pub struct Campaign {
     pub id: String,
     pub name: String,
     pub game: String,
+    pub cover: Option<String>,
     pub status: String,
     pub linked: bool,
     pub ends_at: String,
@@ -32,6 +33,7 @@ pub struct Campaign {
 pub struct Reward {
     pub id: String,
     pub name: String,
+    pub images: Vec<String>,
     pub minutes: i32,
     pub estimated: bool,
     pub required: i32,
@@ -129,6 +131,7 @@ impl Dashboard {
                     id: campaign.id.clone(),
                     name: campaign.name.clone(),
                     game: campaign.game.name.clone(),
+                    cover: artwork_url(&campaign.image_url),
                     status: status.to_owned(),
                     linked: campaign.linked,
                     ends_at: campaign.ends_at.format("%b %-d, %H:%M UTC").to_string(),
@@ -141,6 +144,20 @@ impl Dashboard {
             updated_at: now.format("%H:%M:%S UTC").to_string(),
         }
     }
+}
+
+fn artwork_url(value: &str) -> Option<String> {
+    let value = value.replace("{width}", "216").replace("{height}", "288");
+    let url = url::Url::parse(&value).ok()?;
+    let host = url.host_str()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && [".jtvnw.net", ".twitchcdn.net", ".ttvnw.net", ".twitch.tv"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix)))
+    .then(|| url.into())
 }
 
 impl Reward {
@@ -164,6 +181,12 @@ impl Reward {
         Self {
             id: drop.base.id.clone(),
             name,
+            images: drop
+                .base
+                .benefits
+                .iter()
+                .filter_map(|item| artwork_url(&item.image_url))
+                .collect(),
             minutes,
             estimated: drop.extra_current_minutes > 0,
             required: drop.required_minutes,
@@ -178,6 +201,19 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use wiremock::{matchers::method, Mock, MockServer, Request, ResponseTemplate};
+
+    #[test]
+    fn artwork_only_uses_twitch_https_hosts() {
+        for value in [
+            "file:///tmp/test",
+            "http://static-cdn.jtvnw.net/a",
+            "https://badjtvnw.net/a",
+            "https://static-cdn.jtvnw.net.evil.com/",
+            "https://user@static-cdn.jtvnw.net/",
+        ] {
+            assert!(artwork_url(value).is_none());
+        }
+    }
 
     fn client(server: &MockServer) -> Arc<Mutex<TwitchClient>> {
         let mut client = TwitchClient::new("".into(), Settings::load());
@@ -196,7 +232,7 @@ mod tests {
         let campaign = |id: &str, start: DateTime<Utc>, end: DateTime<Utc>| {
             json!({
                 "id": id, "name": "Winter", "startAt": start, "endAt": end, "status": "ACTIVE",
-                "game": {"id": "12", "displayName": "Example"},
+                "game": {"id": "12", "displayName": "Example", "boxArtURL": "https://static-cdn.jtvnw.net/game-{width}x{height}.jpg"},
                 "self": {"isAccountConnected": true}, "allow": {"channels": null},
                 "timeBasedDrops": []
             })
@@ -204,7 +240,7 @@ mod tests {
         let reward = |id: &str, required: i32, progress: Value| {
             json!({
                 "id": id, "startAt": start, "endAt": end, "requiredMinutesWatched": required,
-                "benefitEdges": [{"benefit": {"name": "Hat"}}], "self": progress
+                "benefitEdges": [{"benefit": {"name": "Hat", "imageAssetURL":"https://static-cdn.jtvnw.net/hat.png"}}], "self": progress
             })
         };
         let mut active = campaign("live", start, end);
@@ -259,6 +295,14 @@ mod tests {
         assert_eq!(live.name, "Winter");
         assert_eq!(live.game, "Example");
         assert!(live.linked);
+        assert_eq!(
+            live.cover.as_deref(),
+            Some("https://static-cdn.jtvnw.net/game-216x288.jpg")
+        );
+        assert_eq!(
+            live.drops[0].images,
+            ["https://static-cdn.jtvnw.net/hat.png"]
+        );
         assert_eq!(live.ends_at, end.format("%b %-d, %H:%M UTC").to_string());
         let drops = &live.drops;
         assert_eq!(drops.len(), 3);

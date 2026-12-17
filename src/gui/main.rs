@@ -1,4 +1,5 @@
 mod account;
+mod artwork;
 #[cfg(target_os = "macos")]
 mod desktop;
 mod inventory;
@@ -25,6 +26,7 @@ use twitch_miner::settings::Settings;
 
 struct Glosser {
     inventory: Inventory,
+    artwork: artwork::Artwork,
     source: Source,
     panel: Option<Panel>,
     miner: Miner,
@@ -79,6 +81,7 @@ impl Glosser {
         focus.focus(window);
         let mut this = Self {
             inventory: Inventory::default(),
+            artwork: artwork::Artwork::new(cx),
             source: Source::detect(),
             panel: None,
             miner: Miner::default(),

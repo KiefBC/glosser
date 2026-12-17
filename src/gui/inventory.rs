@@ -124,6 +124,7 @@ mod tests {
         Reward {
             id: "r1".into(),
             name: "Golden Cape".into(),
+            images: vec![],
             minutes: 15,
             estimated: false,
             required: 60,
@@ -137,6 +138,7 @@ mod tests {
             id: game.into(),
             name: format!("{game} Invitational"),
             game: game.into(),
+            cover: None,
             status: status.into(),
             linked: true,
             ends_at: String::new(),

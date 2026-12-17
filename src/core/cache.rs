@@ -28,18 +28,26 @@ pub type Hashes = HashMap<String, ExpiringHash>;
 
 /// Image cache for storing and retrieving images
 pub struct ImageCache {
-    twitch: Arc<Mutex<TwitchClient>>,
+    client: Option<reqwest::Client>,
     cache_path: PathBuf,
     hashes: Arc<Mutex<Hashes>>,
-    altered: bool,
+    altered: std::sync::atomic::AtomicBool,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        Self::open(Self::get_cache_path())
+    }
 }
 
 impl ImageCache {
     const LIFETIME_DAYS: i64 = 7;
 
-    pub fn new(twitch: Arc<Mutex<TwitchClient>>) -> Self {
-        let cache_path = Self::get_cache_path();
-        
+    pub fn new(_twitch: Arc<Mutex<TwitchClient>>) -> Self {
+        Self::default()
+    }
+
+    fn open(cache_path: PathBuf) -> Self {
         // Create cache directory if it doesn't exist
         if let Err(e) = fs::create_dir_all(&cache_path) {
             warn!("Failed to create cache directory: {}", e);
@@ -47,20 +55,19 @@ impl ImageCache {
 
         let cache_db = cache_path.join("cache.json");
         let mut hashes = Self::load_cache_db(&cache_db);
-        
+
         // Cleanup expired entries
         let altered = Self::cleanup_expired(&mut hashes, &cache_path);
-        
-        // Cleanup orphaned files if we had to reset the database
-        if altered {
-            Self::cleanup_orphaned_files(&cache_path, &hashes);
-        }
 
         Self {
-            twitch,
+            client: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(6))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .ok(),
             cache_path,
             hashes: Arc::new(Mutex::new(hashes)),
-            altered,
+            altered: altered.into(),
         }
     }
 
@@ -81,18 +88,16 @@ impl ImageCache {
     fn load_cache_db(path: &Path) -> Hashes {
         if path.exists() {
             match fs::read_to_string(path) {
-                Ok(content) => {
-                    match serde_json::from_str(&content) {
-                        Ok(hashes) => {
-                            info!("Loaded image cache from {:?}", path);
-                            hashes
-                        }
-                        Err(e) => {
-                            debug!("Failed to parse cache database: {}, starting fresh", e);
-                            HashMap::new()
-                        }
+                Ok(content) => match serde_json::from_str(&content) {
+                    Ok(hashes) => {
+                        info!("Loaded image cache from {:?}", path);
+                        hashes
                     }
-                }
+                    Err(e) => {
+                        debug!("Failed to parse cache database: {}, starting fresh", e);
+                        HashMap::new()
+                    }
+                },
                 Err(e) => {
                     debug!("Failed to read cache database: {}, starting fresh", e);
                     HashMap::new()
@@ -104,57 +109,36 @@ impl ImageCache {
         }
     }
 
+    fn is_cache_file(name: &str) -> bool {
+        name.strip_suffix(".png")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
     fn cleanup_expired(hashes: &mut Hashes, cache_path: &Path) -> bool {
         let now = Utc::now();
-        let mut altered = false;
-        let mut hash_counts: HashMap<ImageHash, usize> = HashMap::new();
-
-        // Count valid hashes and remove expired entries
-        hashes.retain(|_, expiring_hash| {
-            if now >= expiring_hash.expires {
-                altered = true;
+        let mut expired = std::collections::HashSet::new();
+        hashes.retain(|_, entry| {
+            if now >= entry.expires {
+                expired.insert(entry.hash.clone());
                 false
             } else {
-                *hash_counts.entry(expiring_hash.hash.clone()).or_insert(0) += 1;
                 true
             }
         });
-
-        // Delete files for hashes that are no longer referenced
-        for (img_hash, count) in hash_counts {
-            if count == 0 {
-                let file_path = cache_path.join(&img_hash);
-                if let Err(e) = fs::remove_file(file_path) {
-                    debug!("Failed to remove orphaned cache file: {}", e);
-                }
+        let altered = !expired.is_empty();
+        for entry in hashes.values() {
+            expired.remove(&entry.hash);
+        }
+        for name in expired {
+            if Self::is_cache_file(&name) {
+                let _ = fs::remove_file(cache_path.join(name));
             }
         }
-
         altered
     }
 
-    fn cleanup_orphaned_files(cache_path: &Path, hashes: &Hashes) {
-        let valid_hashes: HashMap<ImageHash, ()> = hashes
-            .values()
-            .map(|eh| (eh.hash.clone(), ()))
-            .collect();
-
-        if let Ok(entries) = fs::read_dir(cache_path) {
-            for entry in entries.flatten() {
-                if let Some(filename) = entry.file_name().to_str() {
-                    if filename.ends_with(".png") && !valid_hashes.contains_key(filename) {
-                        let file_path = entry.path();
-                        if let Err(e) = fs::remove_file(file_path) {
-                            debug!("Failed to remove orphaned file: {}", e);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     pub fn save(&mut self, force: bool) -> Result<(), Box<dyn std::error::Error>> {
-        if !self.altered && !force {
+        if !*self.altered.get_mut() && !force {
             return Ok(());
         }
 
@@ -163,7 +147,7 @@ impl ImageCache {
         let content = serde_json::to_string_pretty(&*hashes)?;
         fs::write(&cache_db, content)?;
 
-        self.altered = false;
+        *self.altered.get_mut() = false;
         info!("Saved image cache to {:?}", cache_db);
         Ok(())
     }
@@ -173,62 +157,71 @@ impl ImageCache {
     }
 
     pub async fn get(&self, url: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        let cached_hash = {
-            let mut hashes = self.hashes.lock();
-
-            // Check if we have a cached version
-            if let Some(expiring_hash) = hashes.get(url) {
-                let img_hash = &expiring_hash.hash;
-                let file_path = self.cache_path.join(img_hash);
-
-                // Update expiration
-                if let Some(eh) = hashes.get_mut(url) {
-                    eh.expires = self.new_expires();
-                }
-
-                // Try to load from cache
-                if let Ok(data) = fs::read(&file_path) {
-                    return Ok(data);
-                }
-            }
-            None::<String>
-        };
-        let _ = cached_hash;
-
-        // Fetch from network
-        let client = reqwest::Client::new();
-        let response = client.get(url).send().await?;
-
-        if response.status().is_success() {
-            let data = response.bytes().await?.to_vec();
-            
-            // Generate hash and save to cache
-            let img_hash = self.generate_hash(&data);
-            let file_path = self.cache_path.join(&img_hash);
-            
-            if let Err(e) = fs::write(&file_path, &data) {
-                warn!("Failed to write cache file: {}", e);
-            }
-
-            // Update database
-            let mut hashes = self.hashes.lock();
-            hashes.insert(
-                url.to_string(),
-                ExpiringHash {
-                    hash: img_hash,
-                    expires: self.new_expires(),
-                },
-            );
-
-            Ok(data)
-        } else {
-            // Return empty image as fallback
-            Ok(vec![])
+        match self.download(url).await? {
+            Some(path) => Ok(fs::read(path)?),
+            None => Ok(Vec::new()),
         }
     }
 
+    pub async fn fetch_path(&self, url: &str) -> Option<PathBuf> {
+        self.download(url).await.ok().flatten()
+    }
+
+    async fn download(&self, url: &str) -> Result<Option<PathBuf>, Box<dyn std::error::Error>> {
+        const LIMIT: usize = 4 * 1024 * 1024;
+        let existing = self.hashes.lock().get(url).cloned();
+        if let Some(entry) = existing {
+            if entry.expires > Utc::now() && Self::is_cache_file(&entry.hash) {
+                let path = self.cache_path.join(&entry.hash);
+                if path
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && (1..=LIMIT as u64).contains(&m.len()))
+                {
+                    if let Some(hit) = self.hashes.lock().get_mut(url) {
+                        hit.expires = self.new_expires();
+                        self.altered
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return Ok(Some(path));
+                }
+            }
+        }
+        let Some(client) = &self.client else {
+            return Ok(None);
+        };
+        let mut response = client.get(url).send().await?;
+        if !response.status().is_success()
+            || response.content_length().is_some_and(|n| n > LIMIT as u64)
+        {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if bytes.len() + chunk.len() > LIMIT {
+                return Ok(None);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let hash = self.generate_hash(&bytes);
+        let path = self.cache_path.join(&hash);
+        fs::write(&path, bytes)?;
+        self.hashes.lock().insert(
+            url.to_owned(),
+            ExpiringHash {
+                hash,
+                expires: self.new_expires(),
+            },
+        );
+        self.altered
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(Some(path))
+    }
+
     fn generate_hash(&self, data: &[u8]) -> ImageHash {
-        use sha2::{Sha256, Digest};
+        use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(data);
         let result = hasher.finalize();
@@ -238,12 +231,12 @@ impl ImageCache {
     pub fn clear(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let mut hashes = self.hashes.lock();
         hashes.clear();
-        
+
         // Remove all files in cache directory
         if let Ok(entries) = fs::read_dir(&self.cache_path) {
             for entry in entries.flatten() {
                 if let Some(filename) = entry.file_name().to_str() {
-                    if filename.ends_with(".png") {
+                    if Self::is_cache_file(filename) {
                         let file_path = entry.path();
                         if let Err(e) = fs::remove_file(file_path) {
                             debug!("Failed to remove cache file: {}", e);
@@ -253,7 +246,7 @@ impl ImageCache {
             }
         }
 
-        self.altered = true;
+        *self.altered.get_mut() = true;
         info!("Cleared image cache");
         Ok(())
     }
@@ -276,5 +269,56 @@ impl ImageCache {
             })
             .unwrap_or(0);
         (url_count, file_count)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn artwork_survives_reopening_and_rejects_redirects_and_oversized_files() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/cover"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"image"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/redirect"))
+            .respond_with(ResponseTemplate::new(302).insert_header("Location", "/cover"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path("/oversized"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1; 4 * 1024 * 1024 + 1]))
+            .mount(&server)
+            .await;
+        let dir = std::env::temp_dir().join(format!("glosser-art-{}", rand::random::<u64>()));
+        let url = format!("{}/cover", server.uri());
+        let mut cache = ImageCache::open(dir.clone());
+        let path = cache.fetch_path(&url).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"image");
+        cache.save(false).unwrap();
+        let cache = ImageCache::open(dir.clone());
+        assert_eq!(cache.fetch_path(&url).await, Some(path.clone()));
+        for name in ["redirect", "oversized"] {
+            assert!(cache
+                .fetch_path(&format!("{}/{name}", server.uri()))
+                .await
+                .is_none());
+        }
+        let unrelated = dir.join("unrelated.png");
+        fs::write(&unrelated, b"other").unwrap();
+        let mut cache = cache;
+        cache.hashes.lock().get_mut(&url).unwrap().expires = Utc::now();
+        cache.save(true).unwrap();
+        let _reopened = ImageCache::open(dir.clone());
+        assert!(!path.exists());
+        assert!(unrelated.exists());
+        fs::remove_file(unrelated).unwrap();
+        fs::remove_file(dir.join("cache.json")).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }

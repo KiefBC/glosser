@@ -18,6 +18,7 @@ fn menu_shows_current_game_and_estimated_progress_without_multiline_names() {
         reward: Reward {
             id: "chest".into(),
             name: "Dragonfire\nChest".into(),
+            images: vec![],
             minutes: 5,
             estimated: true,
             required: 180,

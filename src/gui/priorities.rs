@@ -122,6 +122,7 @@ mod tests {
             id: game.into(),
             name: game.into(),
             game: game.into(),
+            cover: None,
             status: status.into(),
             linked,
             ends_at: String::new(),

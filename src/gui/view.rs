@@ -2,14 +2,15 @@ mod account;
 mod editor;
 
 use crate::{
+    artwork::Artwork,
     inventory::{progress, Filter},
     mining::Miner,
     model::{Campaign, Reward},
     Glosser,
 };
 use gpui::{
-    canvas, div, point, prelude::*, px, relative, Context, Div, FontWeight, PathBuilder,
-    SharedString, Window,
+    canvas, div, img, point, prelude::*, px, relative, Context, Div, FontWeight, ObjectFit,
+    PathBuilder, SharedString, StyledImage, Window,
 };
 use gpui_component::{
     input::Input, scroll::ScrollableElement, spinner::Spinner, Icon, IconName, Sizable,
@@ -196,7 +197,29 @@ fn campaign_row(campaign: &Campaign, selected: bool, cx: &Context<Glosser>) -> i
         })
 }
 
-fn reward_row(index: usize, drop: &Reward) -> impl IntoElement {
+fn thumbnail(path: &std::path::Path, width: f32, height: f32) -> Div {
+    row()
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .rounded_md()
+        .overflow_hidden()
+        .bg(rgb(SURFACE))
+        .child(
+            img(path)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .with_fallback(|| {
+                    row()
+                        .size_full()
+                        .justify_center()
+                        .child(icon(IconName::Star, 16., MUTED))
+                        .into_any_element()
+                }),
+        )
+}
+
+fn reward_row(index: usize, drop: &Reward, art: &Artwork) -> impl IntoElement {
     let color = reward_color(drop);
     let state = if drop.claimed {
         "Claimed".into()
@@ -222,23 +245,40 @@ fn reward_row(index: usize, drop: &Reward) -> impl IntoElement {
         .border_b_1()
         .border_color(rgb(LINE))
         .child(
-            row()
-                .justify_center()
+            column()
+                .gap_1()
                 .flex_none()
-                .size(px(32.))
-                .rounded_full()
-                .bg(rgb(SURFACE))
-                .border_1()
-                .border_color(rgb(LINE))
-                .when(drop.claimed, |el| {
-                    el.child(icon(IconName::Check, 16., MINT))
-                })
-                .when(drop.claimable && !drop.claimed, |el| {
-                    el.child(icon(IconName::Star, 16., GOLD))
-                })
-                .when(!drop.claimed && !drop.claimable, |el| {
-                    el.child(label(format!("{:02}", index + 1), 12., MUTED))
-                }),
+                .items_center()
+                .children(
+                    drop.images
+                        .iter()
+                        .filter_map(|url| art.paths.get(url))
+                        .map(|path| thumbnail(path, 52., 52.)),
+                )
+                .when(
+                    !drop.images.iter().any(|url| art.paths.contains_key(url)),
+                    |el| {
+                        el.child(
+                            row()
+                                .justify_center()
+                                .flex_none()
+                                .size(px(32.))
+                                .rounded_full()
+                                .bg(rgb(SURFACE))
+                                .border_1()
+                                .border_color(rgb(LINE))
+                                .when(drop.claimed, |el| {
+                                    el.child(icon(IconName::Check, 16., MINT))
+                                })
+                                .when(drop.claimable && !drop.claimed, |el| {
+                                    el.child(icon(IconName::Star, 16., GOLD))
+                                })
+                                .when(!drop.claimed && !drop.claimable, |el| {
+                                    el.child(label(format!("{:02}", index + 1), 12., MUTED))
+                                }),
+                        )
+                    },
+                ),
         )
         .child(
             column()
@@ -270,7 +310,7 @@ fn reward_row(index: usize, drop: &Reward) -> impl IntoElement {
         )
 }
 
-fn details(campaign: &Campaign) -> Div {
+fn details(campaign: &Campaign, art: &Artwork) -> Div {
     let claimed = campaign.drops.iter().filter(|r| r.claimed).count();
     let ready = campaign
         .drops
@@ -289,19 +329,33 @@ fn details(campaign: &Campaign) -> Div {
         .gap_2()
         .child(
             row()
-                .justify_between()
-                .gap_3()
-                .child(
-                    label(campaign.game.clone(), 15., IRIS)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
+                .gap_4()
+                .when_some(
+                    campaign.cover.as_ref().and_then(|url| art.paths.get(url)),
+                    |el, path| el.child(thumbnail(path, 78., 104.)),
                 )
-                .child(status(campaign)),
-        )
-        .child(
-            label(campaign.name.clone(), 28., TEXT)
-                .font_weight(FontWeight::BOLD)
-                .line_height(px(34.)),
+                .child(
+                    column()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(
+                            row()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    label(campaign.game.clone(), 15., IRIS)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate(),
+                                )
+                                .child(status(campaign)),
+                        )
+                        .child(
+                            label(campaign.name.clone(), 28., TEXT)
+                                .font_weight(FontWeight::BOLD)
+                                .line_height(px(34.)),
+                        ),
+                ),
         )
         .child(
             row()
@@ -361,7 +415,7 @@ fn details(campaign: &Campaign) -> Div {
                 .drops
                 .iter()
                 .enumerate()
-                .map(|(index, reward)| reward_row(index, reward)),
+                .map(|(index, reward)| reward_row(index, reward, art)),
         )
 }
 
@@ -814,6 +868,11 @@ impl Render for Glosser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible: Vec<_> = self.inventory.visible().collect();
         let selected = visible.iter().find(|c| self.inventory.is_selected(c));
+        self.artwork.show(
+            selected
+                .copied()
+                .filter(|_| self.panel.is_none() && self.editor.is_none()),
+        );
         let has_data = self
             .inventory
             .snapshot
@@ -871,7 +930,7 @@ impl Render for Glosser {
                                     .size_full()
                                     .track_scroll(&self.detail_scroll)
                                     .overflow_y_scroll()
-                                    .child(details(campaign)),
+                                    .child(details(campaign, &self.artwork)),
                             )
                             .vertical_scrollbar(&self.detail_scroll)
                     } else {
