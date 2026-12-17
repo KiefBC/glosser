@@ -172,7 +172,7 @@ async fn run(
     mut cancel: oneshot::Receiver<()>,
     events: &mpsc::Sender<Event>,
 ) -> Outcome {
-    let mut client = TwitchClient::new("./cookies".into(), settings).linked_only();
+    let mut client = TwitchClient::new(crate::account::cookies_path()?, settings).linked_only();
     tokio::select! {
         biased;
         _ = &mut cancel => return Ok(()),

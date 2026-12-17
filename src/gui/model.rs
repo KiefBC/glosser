@@ -47,7 +47,7 @@ pub fn load_inventory() -> Result<Dashboard, &'static str> {
         .build()
         .map_err(|_| "Could not start the inventory loader.")?;
     let result = runtime.block_on(async {
-        let mut client = TwitchClient::new("./cookies".into(), Settings::load());
+        let mut client = TwitchClient::new(crate::account::cookies_path()?, Settings::load());
         authenticate(&mut client).await?;
         client.gql_limiter.spawn_reset_task();
         let twitch = Arc::new(Mutex::new(client));

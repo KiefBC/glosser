@@ -2,7 +2,7 @@ use crate::{Glosser, Inventory, Miner};
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use twitch_miner::{
@@ -19,7 +19,28 @@ const EXPIRED: &str = "Sign-in expired. Open Twitch again for a fresh link.";
 const LOGIN_LIMIT: Duration = Duration::from_secs(300);
 const INVALID: &str = "Paste the complete return URL from this Twitch sign-in.";
 const VERIFY: &str = "Twitch could not verify this sign-in. Please try again.";
-const COOKIES: &str = "./cookies";
+
+fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
+    let bundled = executable
+        .parent()
+        .filter(|dir| dir.ends_with("Contents/MacOS"))
+        .and_then(|dir| dir.ancestors().nth(2))
+        .and_then(Path::extension)
+        .is_some_and(|ext| ext == "app");
+    if bundled {
+        let home = home
+            .filter(|path| path.is_absolute())
+            .ok_or("Could not locate your home directory.")?;
+        Ok(home.join("Library/Application Support/Twitch Glosser/cookies"))
+    } else {
+        Ok("./cookies".into())
+    }
+}
+
+pub fn cookies_path() -> Result<PathBuf> {
+    let executable = std::env::current_exe().map_err(|_| "Could not locate the application.")?;
+    session_path(&executable, std::env::home_dir().as_deref())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -32,8 +53,9 @@ impl Source {
     pub fn detect() -> Self {
         if std::env::var("TWITCH_AUTH_TOKEN").is_ok() {
             Self::Environment
-        } else if CookieStorage::new(COOKIES.into())
-            .get_cookie("auth-token")
+        } else if cookies_path()
+            .ok()
+            .and_then(|path| CookieStorage::new(path).get_cookie("auth-token"))
             .is_some()
         {
             Self::Saved
@@ -44,7 +66,7 @@ impl Source {
 
     pub fn sign_out(&mut self) -> Result<()> {
         if *self == Self::Saved {
-            store(Path::new(COOKIES), None)?;
+            store(&cookies_path()?, None)?;
         }
         *self = Self::SignedOut;
         Ok(())
@@ -169,7 +191,7 @@ pub struct Verified(String, i64);
 
 impl Verified {
     pub fn save(self) -> Result<()> {
-        store(Path::new(COOKIES), Some((&self.0, self.1)))
+        store(&cookies_path()?, Some((&self.0, self.1)))
     }
 }
 

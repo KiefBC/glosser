@@ -161,3 +161,22 @@ fn primary_sign_in_and_retry_use_the_default_browser_without_an_environment_toke
         LoginRoute::Environment
     );
 }
+
+#[test]
+fn finder_session_stays_outside_the_bundle_and_survives_relocation() {
+    let home = Path::new("/Users/example");
+    for executable in [
+        "/Applications/Twitch Glosser.app/Contents/MacOS/twitch-glosser",
+        "/Users/example/Downloads/Renamed.app/Contents/MacOS/twitch-glosser",
+    ] {
+        assert_eq!(
+            session_path(Path::new(executable), Some(home)).unwrap(),
+            home.join("Library/Application Support/Twitch Glosser/cookies")
+        );
+        assert!(session_path(Path::new(executable), None).is_err());
+    }
+    assert_eq!(
+        session_path(Path::new("/tmp/target/release/twitch-glosser"), Some(home)).unwrap(),
+        Path::new("./cookies")
+    );
+}
