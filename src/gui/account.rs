@@ -54,6 +54,24 @@ impl Source {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LoginRoute {
+    Environment,
+    DefaultBrowser,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Dedicated,
+}
+
+impl LoginRoute {
+    fn primary(detected: Source) -> Self {
+        if detected == Source::Environment {
+            Self::Environment
+        } else {
+            Self::DefaultBrowser
+        }
+    }
+}
+
 pub struct Login {
     state: String,
     started: Instant,
@@ -252,29 +270,49 @@ impl Panel {
 }
 
 impl Glosser {
+    fn can_open_account_panel(&self) -> bool {
+        !self.closing
+            && !self.inventory.loading
+            && self.editor.is_none()
+            && matches!(self.panel, None | Some(Panel::Failed(_)))
+    }
+
     pub fn account_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing
-            || self.inventory.loading
-            || self.editor.is_some()
-            || !matches!(self.panel, None | Some(Panel::Failed(_)))
-        {
+        if self.source != Source::SignedOut {
+            if !self.can_open_account_panel() {
+                return;
+            }
+            self.focus.focus(window);
+            self.panel = Some(Panel::Confirm(None));
+            cx.notify();
+        } else {
+            self.start_login(LoginRoute::primary(Source::detect()), window, cx);
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn automatic_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_login(LoginRoute::Dedicated, window, cx);
+    }
+
+    fn start_login(&mut self, route: LoginRoute, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source != Source::SignedOut || !self.can_open_account_panel() {
             return;
         }
         self.focus.focus(window);
-        if self.source != Source::SignedOut {
-            self.panel = Some(Panel::Confirm(None));
-        } else if Source::detect() == Source::Environment {
-            self.source = Source::Environment;
-            self.refresh(cx);
-        } else {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            {
-                self.panel = Some(self.browser_login(cx).unwrap_or_else(Panel::Failed));
+        match route {
+            LoginRoute::Environment => {
+                self.panel = None;
+                self.source = Source::Environment;
+                self.refresh(cx);
             }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            self.manual_login(window, cx);
+            LoginRoute::DefaultBrowser => self.manual_login(window, cx),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            LoginRoute::Dedicated => {
+                self.panel = Some(self.browser_login(cx).unwrap_or_else(Panel::Failed));
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

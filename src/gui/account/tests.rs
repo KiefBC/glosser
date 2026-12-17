@@ -158,3 +158,14 @@ fn only_a_matching_twitch_denial_ends_the_login() {
     );
     assert_eq!(login.redirect(&valid), Some(Ok("test".into())));
 }
+
+#[test]
+fn primary_sign_in_and_retry_use_the_default_browser_without_an_environment_token() {
+    for detected in [Source::SignedOut, Source::Saved] {
+        assert_eq!(LoginRoute::primary(detected), LoginRoute::DefaultBrowser);
+    }
+    assert_eq!(
+        LoginRoute::primary(Source::Environment),
+        LoginRoute::Environment
+    );
+}
