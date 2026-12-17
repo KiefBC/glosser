@@ -577,3 +577,50 @@ async fn manual_choice_rechecks_eligibility_and_does_not_preempt_a_refresh() {
     c.change_state(State::Restart);
     assert!(!c.request_channel(8));
 }
+
+#[tokio::test]
+async fn login_waiter_allows_the_writer_to_publish_and_wake_it() {
+    let c = TwitchClient::new("unused".into(), Settings::load());
+    let waiting = c.wait_until_login();
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    {
+        let mut auth = c
+            .auth_state
+            .try_write()
+            .expect("login waiter blocked authentication");
+        auth.user_id = Some(42);
+        auth.access_token = Some("fixture".into());
+        auth.notify_logged_in();
+    }
+    assert!(futures::poll!(&mut waiting).is_ready());
+    assert!(futures::poll!(Box::pin(c.wait_until_login())).is_ready());
+}
+
+#[tokio::test]
+async fn implicit_campaign_lookup_is_safe_on_the_runtime_and_when_channel_is_busy() {
+    let twitch = client();
+    drop_tests::watching(&twitch).await;
+    let client = twitch.lock().await;
+    let campaign = client.get_active_campaign(None).unwrap();
+    assert_eq!(campaign.id, client.inventory[0].id);
+    let _busy = client.channels[&7].try_lock().unwrap();
+    assert!(client.get_active_campaign(None).is_none());
+}
+
+#[tokio::test]
+async fn verified_authentication_wakes_existing_subscribers() {
+    let mut client = TwitchClient::new("unused".into(), Settings::load());
+    let prior = client.auth_state.read().clone();
+    let waiting = prior.wait_until_logged_in();
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+    {
+        let mut auth = client.auth_state.write();
+        auth.device_id = Some("device".into());
+        auth.user_id = Some(42);
+        auth.access_token = Some("fixture".into());
+    }
+    assert!(client.get_auth().await.unwrap().is_logged_in());
+    assert!(futures::poll!(&mut waiting).is_ready());
+}

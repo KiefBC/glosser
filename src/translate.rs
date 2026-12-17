@@ -264,6 +264,12 @@ pub struct Translator {
     lang_path: PathBuf,
 }
 
+impl Default for Translator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Translator {
     pub fn new() -> Self {
         let lang_path = Self::get_lang_path();

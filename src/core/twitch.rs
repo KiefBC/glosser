@@ -35,6 +35,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[derive(Default)]
 pub struct AuthState {
     pub user_id: Option<i64>,
     pub device_id: Option<String>,
@@ -46,14 +47,7 @@ pub struct AuthState {
 
 impl AuthState {
     pub fn new() -> Self {
-        Self {
-            user_id: None,
-            device_id: None,
-            session_id: None,
-            access_token: None,
-            client_version: None,
-            logged_in: Arc::new(Notify::new()),
-        }
+        Self::default()
     }
 
     pub fn is_logged_in(&self) -> bool {
@@ -238,23 +232,6 @@ impl AuthState {
 
         Ok(token)
     }
-
-    const FALLBACK_PAGE_JS: &'static str = r#"
-<script>
-(function() {
-    var hash = window.location.hash.substring(1);
-    var params = new URLSearchParams(hash);
-    var token = params.get("access_token");
-    if (token) {
-        fetch("/token?t=" + encodeURIComponent(token))
-            .then(function() {
-                document.body.innerHTML = "<div style='font-family:sans-serif;padding:2rem'><h2>Login successful</h2><p>You can close this window and return to the miner.</p></div>";
-            })
-            .catch(function() {});
-    }
-})();
-</script>
-"#;
 
     const FALLBACK_PAGE: &'static str = r#"<!DOCTYPE html>
 <html>
@@ -544,7 +521,7 @@ impl GQLOperation {
 /// returns true once the current mining minute is within `ALMOST_DONE_SECONDS`
 /// of rolling over, or immediately when no drop is mining (mirroring the
 /// `_timer_task is None` branch).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct WatchTimer {
     /// Monotonic instant at which the current mining minute rolls over. `None`
     /// when no drop is mining (the Python `_timer_task is None` state).
@@ -553,7 +530,7 @@ pub struct WatchTimer {
 
 impl WatchTimer {
     pub fn new() -> Self {
-        Self { minute_deadline: None }
+        Self::default()
     }
 
     /// Begin a one-minute countdown, mirroring Python's `start_timer`
@@ -1560,10 +1537,19 @@ impl GqlTransport {
 impl TwitchClient {
     /// Get the authentication state
     pub async fn get_auth(&mut self) -> Result<AuthState> {
-        let mut auth_state = self.auth_state.write().clone();
+        let mut auth_state = self.auth_state.read().clone();
         auth_state.validate(self).await?;
-        *self.auth_state.write() = auth_state.clone();
+        self.publish_auth(auth_state.clone());
         Ok(auth_state)
+    }
+
+    pub fn publish_auth(&self, mut auth: AuthState) {
+        let mut state = self.auth_state.write();
+        auth.logged_in = Arc::clone(&state.logged_in);
+        *state = auth;
+        if state.is_logged_in() {
+            state.notify_logged_in();
+        }
     }
 
     pub fn inventory_revision(&self) -> u64 {
@@ -1610,8 +1596,14 @@ impl TwitchClient {
 
     /// Wait until logged in
     pub async fn wait_until_login(&self) {
-        let auth_state = self.auth_state.read();
-        auth_state.wait_until_logged_in().await;
+        let logged_in = {
+            let auth = self.auth_state.read();
+            if auth.is_logged_in() {
+                return;
+            }
+            Arc::clone(&auth.logged_in).notified_owned()
+        };
+        logged_in.await;
     }
 
     /// Save application state
@@ -1676,41 +1668,19 @@ impl TwitchClient {
             return None;
         }
         
-        // Get the channel to check (use watching channel if none specified)
-        // We need to handle two cases: channel passed in (reference) or watched channel (need to lock)
-        let _channel_guard; // Keep the guard alive if we lock a channel
-        let channel_ref = match channel {
-            Some(ch) => ch,
+        let watched;
+        let channel = match channel {
+            Some(channel) => channel,
             None => {
-                // NOTE: This blocking_lock() path is currently dead code — the only
-                // caller (line ~2417) always passes Some(&channel_lock). If a future
-                // caller passes None from an async context, this will deadlock.
-                let watching_id = self.watching_channel.read();
-                if let Some(id) = *watching_id {
-                    _channel_guard = self.channels.get(&id).map(|ch| ch.blocking_lock());
-                    match &_channel_guard {
-                        Some(guard) => &*guard,
-                        None => return None,
-                    }
-                } else {
-                    return None;
-                }
+                let id = (*self.watching_channel.read())?;
+                watched = self.channels.get(&id)?.try_lock().ok()?;
+                &*watched
             }
         };
-        
-        // Find campaigns that can earn on this channel
-        let mut campaigns: Vec<crate::core::inventory::DropsCampaign> = self.inventory.iter().filter(|c| {
-            c.can_earn(Some(channel_ref))
-        }).cloned().collect();
-        
-        if campaigns.is_empty() {
-            return None;
-        }
-        
-        // Sort by remaining_minutes (earlier = more urgent)
-        campaigns.sort_by(|a, b| a.remaining_minutes().cmp(&b.remaining_minutes()));
-        
-        campaigns.into_iter().next()
+        self.inventory.iter()
+            .filter(|campaign| campaign.can_earn(Some(channel)))
+            .min_by_key(|campaign| campaign.remaining_minutes())
+            .cloned()
     }
 
     /// Determines if the given channel qualifies as a watching candidate.
@@ -1777,7 +1747,7 @@ impl TwitchClient {
         // this channel's game is higher order than the watching one's
         // or the order is the same and this channel is ACL-based and the watching channel isn't
         channel_order < watching_order
-            || (channel_order == watching_order && channel.acl_based > watching.acl_based)
+            || (channel_order == watching_order && channel.acl_based && !watching.acl_based)
     }
 
     /// Start watching the given channel.

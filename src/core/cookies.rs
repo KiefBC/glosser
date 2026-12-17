@@ -18,16 +18,14 @@ pub struct PersistedCookie {
 }
 
 /// Custom cookie store that tracks all cookies for persistence
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TrackingCookieStore {
     cookies: Arc<RwLock<HashMap<String, Vec<PersistedCookie>>>>,
 }
 
 impl TrackingCookieStore {
     pub fn new() -> Self {
-        Self {
-            cookies: Arc::new(RwLock::new(HashMap::new())),
-        }
+        Self::default()
     }
 
     pub fn get_cookies(&self) -> HashMap<String, Vec<PersistedCookie>> {

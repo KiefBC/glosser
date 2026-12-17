@@ -71,7 +71,7 @@ pub(crate) async fn authenticate(client: &mut TwitchClient) -> Result<(), &'stat
     auth.user_id = Some(user_id);
     auth.access_token = Some(token);
     auth.device_id = Some(create_nonce(CHARS_HEX_LOWER, 32));
-    *client.auth_state.write() = auth;
+    client.publish_auth(auth);
     Ok(())
 }
 
