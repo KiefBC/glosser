@@ -57,30 +57,44 @@ pub fn session_settings(
     Ok(settings)
 }
 
+pub struct Worker(std::thread::JoinHandle<Outcome>);
+
+impl Worker {
+    pub fn finish(self) -> Event {
+        Event::Finished(
+            self.0
+                .join()
+                .unwrap_or(Err("Mining worker stopped unexpectedly.")),
+        )
+    }
+}
+
 impl Session {
-    pub fn start(settings: Settings) -> Result<(Self, mpsc::Receiver<Event>), &'static str> {
+    pub fn start(
+        settings: Settings,
+    ) -> Result<(Self, Worker, mpsc::Receiver<Event>), &'static str> {
         let (sender, commands) = mpsc::channel(4);
         let (stop, cancel) = oneshot::channel();
         let (events, receive) = mpsc::channel(4);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("twitch-miner".into())
-            .spawn(move || {
-                let outcome = match Builder::new_current_thread().enable_all().build() {
+            .spawn(
+                move || match Builder::new_current_thread().enable_all().build() {
                     Ok(runtime) => {
                         let result = runtime.block_on(run(settings, commands, cancel, &events));
                         runtime.shutdown_timeout(Duration::from_secs(1));
                         result
                     }
                     Err(_) => Err("Could not start the mining runtime."),
-                };
-                let _ = events.blocking_send(Event::Finished(outcome));
-            })
+                },
+            )
             .map_err(|_| "Could not start the mining worker.")?;
         Ok((
             Self {
                 commands: sender,
                 _stop: stop,
             },
+            Worker(worker),
             receive,
         ))
     }
@@ -314,6 +328,11 @@ pub enum Miner {
 }
 
 impl Miner {
+    pub fn request_close(&mut self) -> bool {
+        self.stop();
+        !matches!(self, Self::Stopping)
+    }
+
     pub fn save_priorities(&self, draft: &mut Settings) -> Outcome {
         let permit = match self {
             Self::Active { session, .. } => Some(

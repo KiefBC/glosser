@@ -374,3 +374,23 @@ async fn inventory_marks_estimated_minutes_until_twitch_confirms_them() {
     assert_eq!(data.campaigns[0].drops[0].watch_time(), "2 / 30 min");
     release(&twitch).await;
 }
+
+#[tokio::test]
+async fn repeated_close_waits_for_worker_completion_even_if_stop_is_underway() {
+    let (mut miner, _commands, cancel) = worker();
+    assert!(!miner.request_close());
+    assert!(cancel.await.is_err());
+    assert!(!miner.request_close());
+    let mut inventory = Inventory::default();
+    miner.apply(&mut inventory, Event::Connection(true));
+    assert!(!miner.request_close());
+    miner.apply(&mut inventory, Event::Finished(Ok(())));
+    assert!(miner.request_close());
+    assert!(Miner::Failed("offline").request_close());
+}
+
+#[test]
+fn worker_failure_is_reported_after_join() {
+    let worker = Worker(std::thread::spawn(|| panic!("worker failed")));
+    assert!(matches!(worker.finish(), Event::Finished(Err(_))));
+}

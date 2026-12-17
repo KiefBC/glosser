@@ -14,12 +14,14 @@ use gpui_component::{
 };
 use gpui_component_assets::Assets;
 use inventory::Inventory;
-use mining::{Event, Miner, Session};
+use mining::{Miner, Session};
 use twitch_miner::settings::Settings;
 
 struct Glosser {
     inventory: Inventory,
     miner: Miner,
+    worker: Option<mining::Worker>,
+    closing: bool,
     settings: Settings,
     editor: Option<priorities::Editor>,
     priority_scroll: ScrollHandle,
@@ -45,11 +47,26 @@ impl Glosser {
         })
         .detach();
 
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| this.request_close(cx))
+                .unwrap_or(true)
+        });
+        cx.on_app_quit(|this, _| {
+            this.miner.stop();
+            if let Some(worker) = this.worker.take() {
+                worker.finish();
+            }
+            async {}
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window);
         let mut this = Self {
             inventory: Inventory::default(),
             miner: Miner::default(),
+            worker: None,
+            closing: false,
             settings: Settings::load(),
             editor: None,
             priority_scroll: ScrollHandle::new(),
@@ -62,13 +79,22 @@ impl Glosser {
         this
     }
 
+    fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.closing = true;
+        cx.notify();
+        self.miner.request_close()
+    }
+
     fn toggle_mining(&mut self, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
         if !self.miner.can_start(&self.inventory) {
             self.miner.stop();
             cx.notify();
             return;
         }
-        let (session, mut events) =
+        let (session, worker, mut events) =
             match mining::session_settings(self.settings.clone(), &self.inventory)
                 .and_then(Session::start)
             {
@@ -79,6 +105,7 @@ impl Glosser {
                     return;
                 }
             };
+        self.worker = Some(worker);
         self.miner = Miner::Active {
             session,
             status: "Starting mining…".into(),
@@ -87,14 +114,24 @@ impl Glosser {
         };
         cx.notify();
         cx.spawn(async move |this, cx| loop {
-            let event = events
-                .recv()
-                .await
-                .unwrap_or(Event::Finished(Err("Mining worker stopped unexpectedly.")));
-            let finished = matches!(event, Event::Finished(_));
+            let event = events.recv().await;
+            let finished = event.is_none();
             let updated = this.update(cx, |this, cx| {
+                let event = match event {
+                    Some(event) => event,
+                    None => {
+                        let Some(worker) = this.worker.take() else {
+                            return;
+                        };
+                        worker.finish()
+                    }
+                };
                 let previous = this.inventory.selected.clone();
                 this.miner.apply(&mut this.inventory, event);
+                if finished && this.closing {
+                    cx.quit();
+                    return;
+                }
                 if previous != this.inventory.selected {
                     this.reveal_selection();
                 }
@@ -155,8 +192,11 @@ impl Glosser {
                 self.search.update(cx, |input, cx| input.focus(window, cx));
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
-            "w" if key.modifiers.secondary() => window.remove_window(),
-            "q" if key.modifiers.secondary() => cx.quit(),
+            "w" | "q" if key.modifiers.secondary() => {
+                if self.request_close(cx) {
+                    cx.quit();
+                }
+            }
             "up" | "down" if self.editor.is_none() && !key.modifiers.shift => {
                 let Some(index) = self
                     .inventory
