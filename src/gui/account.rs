@@ -1,6 +1,3 @@
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-mod browser;
-
 use crate::{Glosser, Inventory, Miner};
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
@@ -58,8 +55,6 @@ impl Source {
 enum LoginRoute {
     Environment,
     DefaultBrowser,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    Dedicated,
 }
 
 impl LoginRoute {
@@ -108,23 +103,9 @@ impl Login {
         }
         callback(address, &self.state)
     }
-
-    #[cfg(any(target_os = "macos", target_os = "linux", test))]
-    fn redirect(&self, address: &str) -> Option<Result<String>> {
-        if self.started.elapsed() >= LOGIN_LIMIT {
-            return Some(Err(EXPIRED));
-        }
-        let url = return_url(address).ok()?;
-        if url.query_pairs().any(|(key, _)| key == "error") {
-            let mut states = url.query_pairs().filter(|(k, _)| k == "state");
-            return (states.next()?.1 == self.state && states.next().is_none())
-                .then_some(Err(DENIED));
-        }
-        checked_token(&url, &self.state).ok().map(Ok)
-    }
 }
 
-fn return_url(address: &str) -> Result<Url> {
+fn callback(address: &str, state: &str) -> Result<String> {
     let url = Url::parse(address.trim()).map_err(|_| INVALID)?;
     if url.origin().ascii_serialization() != "https://www.twitch.tv"
         || !url.username().is_empty()
@@ -133,14 +114,13 @@ fn return_url(address: &str) -> Result<Url> {
     {
         return Err(INVALID);
     }
-    Ok(url)
-}
-
-fn callback(address: &str, state: &str) -> Result<String> {
-    checked_token(&return_url(address)?, state)
-}
-
-fn checked_token(url: &Url, state: &str) -> Result<String> {
+    if url.query_pairs().any(|(key, _)| key == "error") {
+        let mut states = url.query_pairs().filter(|(key, _)| key == "state");
+        if states.next().is_some_and(|(_, value)| value == state) && states.next().is_none() {
+            return Err(DENIED);
+        }
+        return Err(INVALID);
+    }
     let mut token = None;
     let mut received = None;
     for (key, value) in url::form_urlencoded::parse(url.fragment().ok_or(INVALID)?.as_bytes()) {
@@ -247,11 +227,6 @@ fn store(path: &Path, session: Option<(&str, i64)>) -> Result<()> {
 }
 
 pub enum Panel {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    Browser {
-        _worker: browser::Worker,
-        _completion: gpui::Task<()>,
-    },
     Login {
         login: Login,
         input: Entity<InputState>,
@@ -270,75 +245,28 @@ impl Panel {
 }
 
 impl Glosser {
-    fn can_open_account_panel(&self) -> bool {
-        !self.closing
-            && !self.inventory.loading
-            && self.editor.is_none()
-            && matches!(self.panel, None | Some(Panel::Failed(_)))
-    }
-
     pub fn account_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.source != Source::SignedOut {
-            if !self.can_open_account_panel() {
-                return;
-            }
-            self.focus.focus(window);
-            self.panel = Some(Panel::Confirm(None));
-            cx.notify();
-        } else {
-            self.start_login(LoginRoute::primary(Source::detect()), window, cx);
-        }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn automatic_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_login(LoginRoute::Dedicated, window, cx);
-    }
-
-    fn start_login(&mut self, route: LoginRoute, window: &mut Window, cx: &mut Context<Self>) {
-        if self.source != Source::SignedOut || !self.can_open_account_panel() {
+        if self.closing
+            || self.inventory.loading
+            || self.editor.is_some()
+            || !matches!(self.panel, None | Some(Panel::Failed(_)))
+        {
             return;
         }
         self.focus.focus(window);
-        match route {
+        if self.source != Source::SignedOut {
+            self.panel = Some(Panel::Confirm(None));
+            cx.notify();
+            return;
+        }
+        match LoginRoute::primary(Source::detect()) {
             LoginRoute::Environment => {
                 self.panel = None;
                 self.source = Source::Environment;
                 self.refresh(cx);
             }
             LoginRoute::DefaultBrowser => self.manual_login(window, cx),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            LoginRoute::Dedicated => {
-                self.panel = Some(self.browser_login(cx).unwrap_or_else(Panel::Failed));
-                cx.notify();
-            }
         }
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn browser_login(&self, cx: &mut Context<Self>) -> Result<Panel> {
-        let (worker, result) = browser::Worker::start()?;
-        let completion = cx.spawn(async move |this, cx| {
-            let outcome = result
-                .await
-                .unwrap_or(Err("The sign-in window stopped unexpectedly."));
-            let _ = this.update(cx, |this, cx| {
-                if this.closing || !matches!(this.panel, Some(Panel::Browser { .. })) {
-                    return;
-                }
-                match outcome {
-                    Ok(access) => this.verify_login(access, cx),
-                    Err(message) => {
-                        this.panel = Some(Panel::Failed(message));
-                        cx.notify();
-                    }
-                }
-            });
-        });
-        Ok(Panel::Browser {
-            _worker: worker,
-            _completion: completion,
-        })
     }
 
     pub fn manual_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {

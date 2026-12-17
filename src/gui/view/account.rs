@@ -37,40 +37,14 @@ impl Glosser {
             .bg(rgb(RAIL))
             .border_1()
             .border_color(rgb(LINE));
-        let sign_in = row().gap_2().child(button(
-            "Sign in with Twitch",
-            true,
-            cx,
-            Self::account_action,
-        ));
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let sign_in = sign_in.child(button(
-            "Try automatic sign-in",
-            false,
-            cx,
-            Self::automatic_login,
-        ));
         let card=match &self.panel {
             None => content
                 .child(title("Sign in to Twitch"))
                 .child(label("Sign in with your default browser, then paste the return URL here to connect your account.",14.,TEXT))
-                .child(sign_in)
-                .when(cfg!(any(target_os = "macos", target_os = "linux")), |el| {
-                    el.child(label("Automatic sign-in is experimental. Twitch may reject the separate browser window.",13.,MUTED))
-                }),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            Some(Panel::Browser { .. }) => content
-                .child(title("Finish signing in on Twitch"))
-                .child(label("Sign in to Twitch in the separate window. If Twitch says the browser is unsupported, select “Use default browser” below.",14.,TEXT))
-                .child(row().gap_2()
-                    .child(Spinner::new().small().color(rgb(IRIS).into()))
-                    .child(label("Waiting for Twitch · 5-minute limit",13.,MUTED)))
-                .child(row().gap_2()
-                    .child(button("Use default browser",false,cx,Self::manual_login))
-                    .child(div().flex_1()).child(cancel())),
+                .child(row().child(button("Sign in with Twitch",true,cx,Self::account_action))),
             Some(Panel::Login {input,error,..}) => content
                 .child(title("Finish signing in"))
-                .child(label("Sign in to Twitch in your default browser. When Twitch returns you to its home page, copy the entire URL and paste it below within five minutes.",14.,TEXT))
+                .child(label("After signing in, copy the entire URL from your browser’s address bar when Twitch returns you to its home page. Paste it below within five minutes.",14.,TEXT))
                 .child(label("The URL contains your access token. Paste it only here and clear your clipboard afterward.",13.,GOLD))
                 .child(Input::new(input).bg(rgb(INK)))
                 .when_some(*error,|el,msg|el.child(label(msg,13.,GOLD)))
