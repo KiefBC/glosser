@@ -441,6 +441,8 @@ async fn linked_only_sessions_remove_unlinked_badges_before_indexing_and_claims(
         let mut c = twitch.lock().await;
         c.set_self_arc(twitch.clone()).await;
         c.commit_inventory(vec![unlinked]).await.unwrap();
+        assert_eq!(c.campaign_catalog().count(), 1);
+        assert!(!c.campaign_catalog().next().unwrap().linked);
         assert!(c.inventory.is_empty());
         assert!(c.drops.is_empty());
         assert!(c.campaigns.is_empty());
@@ -448,6 +450,8 @@ async fn linked_only_sessions_remove_unlinked_badges_before_indexing_and_claims(
             DropsCampaign::new(twitch.clone(), &drop_tests::campaign_data(), HashMap::new())
                 .unwrap();
         c.commit_inventory(vec![linked]).await.unwrap();
+        assert_eq!(c.campaign_catalog().count(), 1);
+        assert!(c.campaign_catalog().next().unwrap().linked);
         assert!(c.drops.contains_key("expected"));
         TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
         c.self_arc.write().await.take();

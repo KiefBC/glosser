@@ -182,7 +182,19 @@ fn campaign_row(campaign: &Campaign, selected: bool, cx: &Context<Glosser>) -> i
                 )
                 .child(status(campaign)),
         )
-        .child(label(campaign.name.clone(), 13., MUTED).truncate())
+        .child(
+            row()
+                .gap_2()
+                .child(
+                    label(campaign.name.clone(), 13., MUTED)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .when(!campaign.linked, |el| {
+                    el.child(label("Not linked", 11., GOLD).flex_none())
+                }),
+        )
         .when(total != 0, |el| {
             el.child(
                 row()
@@ -320,6 +332,11 @@ fn details(campaign: &Campaign, art: &Artwork) -> Div {
         .filter(|r| !r.claimed && r.claimable)
         .count();
     let total = campaign.drops.len();
+    let (account, account_color) = if campaign.linked {
+        ("Account linked", MINT)
+    } else {
+        ("Account not linked", GOLD)
+    };
     let deadline = if campaign.status == "Expired" {
         "Ended"
     } else {
@@ -377,8 +394,8 @@ fn details(campaign: &Campaign, art: &Artwork) -> Div {
                 .child(
                     row()
                         .gap_2()
-                        .child(icon(IconName::CircleUser, 15., MINT))
-                        .child(label("Account linked", 13., MINT)),
+                        .child(icon(IconName::CircleUser, 15., account_color))
+                        .child(label(account, 13., account_color)),
                 ),
         )
         .child(
@@ -719,10 +736,7 @@ impl Glosser {
                     .child(
                         row()
                             .justify_between()
-                            .child(
-                                label("Linked campaigns", 17., TEXT)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
+                            .child(label("Campaigns", 17., TEXT).font_weight(FontWeight::SEMIBOLD))
                             .child(label(visible.len().to_string(), 13., MUTED)),
                     )
                     .child(
@@ -813,7 +827,20 @@ impl Glosser {
     }
 
     fn empty(&self, filtered: bool, cx: &Context<Self>) -> Div {
-        let (symbol, heading, hint) = if filtered {
+        let (symbol, heading, hint) = if filtered
+            && self.inventory.filter == Filter::Linked
+            && self
+                .inventory
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| !snapshot.campaigns.iter().any(|c| c.linked))
+        {
+            (
+                IconName::CircleUser,
+                "No linked campaigns",
+                "Link a game account on Twitch, then refresh your inventory.",
+            )
+        } else if filtered {
             (
                 IconName::Search,
                 "No matching campaigns",
@@ -830,8 +857,8 @@ impl Glosser {
         } else {
             (
                 IconName::Inbox,
-                "No linked campaigns",
-                "Link a game account on Twitch, then refresh your inventory.",
+                "No campaigns available",
+                "Twitch didn’t return any campaigns. Try refreshing your inventory.",
             )
         };
         column()

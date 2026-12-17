@@ -220,9 +220,7 @@ async fn release(twitch: &Client) {
         client.stop_watching();
         client.self_arc.write().await.take();
         client.channels.clear();
-        client.inventory.clear();
-        client.campaigns.clear();
-        client.drops.clear();
+        client.clear_inventory();
         (client.websocket.clone(), client.mnt_task.take())
     };
     if let Some(task) = maintenance {
@@ -353,7 +351,7 @@ impl Update {
             && (inventory == InventoryStatus::Ready || !client.inventory.is_empty()))
         .then(|| {
             *revision = Some(client.inventory_revision());
-            Dashboard::from_inventory(&client.inventory, Utc::now())
+            Dashboard::from_inventory(client.campaign_catalog(), Utc::now())
         });
         Self {
             channels: channel_rows(client),

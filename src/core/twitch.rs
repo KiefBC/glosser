@@ -609,6 +609,7 @@ pub struct TwitchClient {
     pub inventory: Vec<crate::core::inventory::DropsCampaign>,
     pub full_cleanup: bool,
     linked_only: bool,
+    unlinked_inventory: Vec<DropsCampaign>,
     pub drops: HashMap<String, crate::core::inventory::TimedDrop>,
     pub campaigns: HashMap<String, crate::core::inventory::DropsCampaign>,
     pub mnt_triggers: VecDeque<SystemTime>,
@@ -670,6 +671,7 @@ impl TwitchClient {
             wanted_games: Vec::new(),
             full_cleanup: false,
             linked_only: false,
+            unlinked_inventory: Vec::new(),
             claims: None,
             inventory: Vec::new(),
             drops: HashMap::new(),
@@ -1078,10 +1080,23 @@ impl GqlTransport {
 }
 
 impl TwitchClient {
+    pub fn campaign_catalog(&self) -> impl Iterator<Item = &DropsCampaign> {
+        self.inventory.iter().chain(&self.unlinked_inventory)
+    }
+
+    pub fn clear_inventory(&mut self) {
+        self.inventory.clear();
+        self.unlinked_inventory.clear();
+        self.campaigns.clear();
+        self.drops.clear();
+    }
+
     async fn commit_inventory(&mut self, inventory: Vec<DropsCampaign>) -> Result<()> {
-        self.inventory = inventory;
         if self.linked_only {
-            self.inventory.retain(|campaign| campaign.linked);
+            (self.inventory, self.unlinked_inventory) =
+                inventory.into_iter().partition(|campaign| campaign.linked);
+        } else {
+            self.inventory = inventory;
         }
         self.progress_revision += 1;
         for campaign in &mut self.inventory {

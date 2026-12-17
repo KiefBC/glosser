@@ -102,7 +102,10 @@ async fn refresh(
 }
 
 impl Dashboard {
-    pub(crate) fn from_inventory(inventory: &[DropsCampaign], now: DateTime<Utc>) -> Self {
+    pub(crate) fn from_inventory<'a>(
+        inventory: impl IntoIterator<Item = &'a DropsCampaign>,
+        now: DateTime<Utc>,
+    ) -> Self {
         let schedule = |campaign: &DropsCampaign| {
             if !campaign.valid || now >= campaign.ends_at {
                 (2, campaign.ends_at, "Expired")
@@ -112,7 +115,7 @@ impl Dashboard {
                 (0, campaign.ends_at, "Active")
             }
         };
-        let mut inventory: Vec<_> = inventory.iter().collect();
+        let mut inventory: Vec<_> = inventory.into_iter().collect();
         inventory
             .sort_unstable_by(|a, b| schedule(a).cmp(&schedule(b)).then_with(|| a.id.cmp(&b.id)));
         let campaigns = inventory

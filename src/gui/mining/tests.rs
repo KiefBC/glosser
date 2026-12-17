@@ -72,7 +72,7 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
         async move { observe(&twitch, commands, changes, claims, &send).await }
     });
     let mut inventory = Inventory::default();
-    inventory.change_filter(Filter::Active);
+    inventory.change_filter(Filter::Linked);
     inventory.search("cape");
     let progress = |id: &str, minutes: i32| json!({"type":"drop-progress","data":{"drop_id":id,"current_progress_min":minutes}});
     TwitchClient::process_drops(&twitch, 42, &progress("unknown", 10))
@@ -575,4 +575,69 @@ async fn channel_list_tracks_eligibility_and_dispatches_switches_through_the_wor
     drop(session);
     timeout(LIMIT, observer).await.unwrap().unwrap();
     release(&twitch).await;
+}
+
+#[tokio::test]
+async fn mining_refresh_keeps_unlinked_campaigns_browsable_but_out_of_claims_and_priorities() {
+    let server = MockServer::start().await;
+    let now = Utc::now();
+    let start = now - chrono::Duration::hours(1);
+    let end = now + chrono::Duration::hours(2);
+    let campaign = |id: &str, linked: bool| {
+        json!({
+            "id":id, "name":id, "status":"ACTIVE", "startAt":start,"endAt":end,
+            "game":{"id":id,"displayName":format!("Game {id}")},
+            "self":{"isAccountConnected":linked},"allow":{"channels":null},
+            "timeBasedDrops":[{"id":id,"startAt":start,"endAt":end,"requiredMinutesWatched":30,
+                "benefitEdges":[{"benefit":{"name":"Cape","distributionType":"ENTITLEMENT"}}]}]
+        })
+    };
+    let linked = campaign("1", true);
+    let unlinked = campaign("2", false);
+    let ongoing = json!({"dropCampaignsInProgress":[linked],"gameEventDrops":[]});
+    let available = json!([{"id":"2","status":"ACTIVE"}]);
+    Mock::given(method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body = req.body_json::<serde_json::Value>().unwrap();
+            let data = match body[0]["operationName"].as_str() {
+                Some("Inventory") => json!({"currentUser":{"inventory":ongoing}}),
+                Some("ViewerDropsDashboard") => json!({"currentUser":{"dropCampaigns":available}}),
+                Some("DropCampaignDetails") => json!({"user":{"dropCampaign":unlinked}}),
+                _ => return ResponseTemplate::new(400),
+            };
+            ResponseTemplate::new(200).set_body_json(json!([{"data":data}]))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let mut settings = Settings::load();
+    settings.set_exclude(Default::default());
+    settings.set_priority(Vec::new());
+    let mut client = TwitchClient::new("unused".into(), settings.clone()).linked_only();
+    client.auth_state.write().user_id = Some(42);
+    client.gql_endpoint = server.uri();
+    let twitch = Arc::new(Mutex::new(client));
+    twitch.lock().await.set_self_arc(twitch.clone()).await;
+    TwitchClient::refresh_inventory(&twitch).await.unwrap();
+    let mut inventory = Inventory::default();
+    {
+        let client = twitch.lock().await;
+        assert_eq!(client.inventory.len(), 1);
+        assert!(!client.campaigns.contains_key("2"));
+        assert!(!client.drops.contains_key("2"));
+        let update = Update::snapshot(&client, InventoryStatus::Ready, &mut None);
+        inventory.finish(Ok(update.inventory.unwrap()));
+    }
+    assert_eq!(inventory.visible().count(), 2);
+    assert_eq!(priorities::games(&settings, &inventory), ["Game 1"]);
+    inventory.search("Game 2");
+    assert_eq!(inventory.selected.as_deref(), Some("2"));
+    let event = json!({"type":"drop-claim","data":{"drop_id":"2","drop_instance_id":"fixture"}});
+    TwitchClient::process_drops(&twitch, 42, &event)
+        .await
+        .unwrap();
+    inventory.change_filter(Filter::Linked);
+    assert!(inventory.selected.is_none());
+    release(&twitch).await;
+    assert_eq!(Arc::strong_count(&twitch), 1);
 }

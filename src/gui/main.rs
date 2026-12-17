@@ -242,7 +242,8 @@ impl Glosser {
                 let previous = this.inventory.selected.clone();
                 match &result {
                     Ok(data) => this.monitor.log(format!(
-                        "Loaded {} linked campaigns.",
+                        "Loaded {} campaigns · {} linked",
+                        data.campaigns.len(),
                         data.campaigns.iter().filter(|c| c.linked).count()
                     )),
                     Err(message) => this.monitor.log(*message),
