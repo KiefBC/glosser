@@ -231,6 +231,7 @@ fn claim_event() -> Value {
 async fn claim_event_preserves_unconfirmed_instance_for_inventory_reconciliation() {
     let twitch = client();
     watching(&twitch).await;
+    let mut claims = twitch.lock().await.subscribe_claims();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
@@ -270,6 +271,7 @@ async fn claim_event_preserves_unconfirmed_instance_for_inventory_reconciliation
     .await
     .expect("duplicate event before inventory reconciliation")
     .unwrap();
+    assert!(claims.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -425,6 +427,7 @@ async fn claim_event_ignores_unknown_expired_and_malformed_instances() {
 async fn claim_event_late_confirmation_cannot_finish_a_replaced_instance() {
     let twitch = client();
     watching(&twitch).await;
+    let mut claims = twitch.lock().await.subscribe_claims();
     let server = MockServer::start().await;
     let ready = delayed_claim(&server).await;
     {
@@ -452,6 +455,7 @@ async fn claim_event_late_confirmation_cannot_finish_a_replaced_instance() {
     assert_eq!(c.drops["expected"].base.claim_id.as_deref(), Some("new"));
     assert!(!c.drops["expected"].base.is_claimed);
     assert_minutes(&c, "expected", 0, 0);
+    assert!(claims.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -496,6 +500,7 @@ async fn cancelled_claim_event_allows_inventory_to_reconcile_the_instance() {
 async fn successful_claim_finishes_the_drop_in_all_lookups() {
     let twitch = client();
     watching(&twitch).await;
+    let mut claims = twitch.lock().await.subscribe_claims();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
@@ -522,6 +527,16 @@ async fn successful_claim_finishes_the_drop_in_all_lookups() {
     );
     assert_minutes(&c, "expected", 15, 0);
     assert_minutes(&c, "other", 0, 0);
+    assert_eq!(
+        claims.try_recv().unwrap(),
+        ClaimedReward {
+            game: "game".into(),
+            reward: "chest".into(),
+            claimed: 1,
+            total: 2
+        }
+    );
+    assert!(claims.try_recv().is_err());
 }
 
 #[tokio::test]

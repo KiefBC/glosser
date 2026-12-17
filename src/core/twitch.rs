@@ -604,11 +604,20 @@ pub enum InventoryStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedReward {
+    pub game: String,
+    pub reward: String,
+    pub claimed: usize,
+    pub total: usize,
+}
+
 /// Main Twitch client
 pub struct TwitchClient {
     pub state: Arc<RwLock<State>>,
     pub state_change: Arc<Notify>,
     updates: tokio::sync::watch::Sender<InventoryStatus>,
+    claims: Option<tokio::sync::mpsc::Sender<ClaimedReward>>,
     pub client_type: ClientInfo,
     pub session: Option<Client>,
     pub auth_state: Arc<RwLock<AuthState>>,
@@ -682,6 +691,7 @@ impl TwitchClient {
             wanted_games: Vec::new(),
             full_cleanup: false,
             linked_only: false,
+            claims: None,
             inventory: Vec::new(),
             drops: HashMap::new(),
             campaigns: HashMap::new(),
@@ -1556,6 +1566,12 @@ impl TwitchClient {
 
     pub fn inventory_revision(&self) -> u64 {
         self.progress_revision
+    }
+
+    pub fn subscribe_claims(&mut self) -> tokio::sync::mpsc::Receiver<ClaimedReward> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(16);
+        self.claims = Some(sender);
+        receiver
     }
 
     pub fn subscribe_updates(&self) -> tokio::sync::watch::Receiver<InventoryStatus> {
@@ -2586,6 +2602,19 @@ impl TwitchClient {
                 drop.reset_extra_minutes();
                 client.sync_campaign(index);
                 info!("Drop claim confirmed");
+                if let Some(sender) = client.claims.clone() {
+                    let campaign = &client.inventory[index];
+                    let base = &campaign.timed_drops[drop_id].base;
+                    let rewards = base.rewards_text(", ");
+                    let notice = ClaimedReward {
+                        game: campaign.game.name.clone(),
+                        reward: if rewards.trim().is_empty() { base.name.clone() } else { rewards },
+                        claimed: campaign.claimed_drops(),
+                        total: campaign.total_drops(),
+                    };
+                    std::mem::drop(client);
+                    let _ = sender.send(notice).await;
+                }
             }
             Ok(false) => warn!("Drop claim was not confirmed"),
             Err(err) => warn!("Drop claim failed: {err}"),
