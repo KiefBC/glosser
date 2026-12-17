@@ -60,12 +60,12 @@ pub(crate) async fn authenticate(client: &mut TwitchClient) -> Result<(), &'stat
     let token = auth
         .get_auth_token_from_cookie(&client.cookies_path)
         .filter(|token| !token.trim().is_empty())
-        .ok_or("Run twitch-miner auth or set TWITCH_AUTH_TOKEN to load your inventory.")?;
+        .ok_or("Sign in to Twitch to load your inventory.")?;
     let user_id = timeout(Duration::from_secs(10), auth.validate_token(client, &token))
         .await
         .map_err(|_| "Twitch sign-in verification timed out. Try again.")?
         .map_err(|_| "Could not verify your Twitch sign-in. Try again.")?
-        .ok_or("Session unverified. Run twitch-miner auth or update TWITCH_AUTH_TOKEN.")?;
+        .ok_or("Session unverified. Sign out and sign back in, or check TWITCH_AUTH_TOKEN.")?;
     auth.user_id = Some(user_id);
     auth.access_token = Some(token);
     auth.device_id = Some(create_nonce(CHARS_HEX_LOWER, 32));

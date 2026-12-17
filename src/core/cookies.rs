@@ -215,7 +215,7 @@ impl CookieStorage {
                 .context("Failed to create cookie directory")?;
         }
 
-        std::fs::write(&self.path, content)
+        crate::utils::write_private(&self.path, content.as_bytes())
             .context("Failed to write cookie file")?;
 
         info!("Saved cookies to {:?}", self.path);
@@ -239,7 +239,7 @@ impl CookieStorage {
                 .context("Failed to create cookie directory")?;
         }
 
-        std::fs::write(&self.path, content)
+        crate::utils::write_private(&self.path, content.as_bytes())
             .context("Failed to write cookie file")?;
 
         info!("Saved {} cookie domains to {:?}", cookies.len(), self.path);

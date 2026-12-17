@@ -1,3 +1,4 @@
+mod account;
 mod editor;
 
 use crate::{
@@ -521,45 +522,70 @@ impl Glosser {
                 let prefix = if failed { "Last updated" } else { "Updated" };
                 el.child(label(format!("{prefix} {time}"), 12., MUTED).truncate())
             })
-            .child(
-                label("Settings", 13., IRIS)
-                    .id("settings")
-                    .px_3()
-                    .py_1()
-                    .flex_none()
-                    .rounded_md()
-                    .bg(rgb(SURFACE))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(rgb(LINE)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(crate::priorities::Section::General, window, cx)
-                    })),
+            .when(
+                self.panel.is_none()
+                    && self.editor.is_none()
+                    && self.source != crate::Source::SignedOut
+                    && !loading,
+                |el| {
+                    el.child(
+                        label("Sign out", 13., MUTED)
+                            .id("sign-out")
+                            .flex_none()
+                            .cursor_pointer()
+                            .hover(|el| el.text_color(rgb(TEXT)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.account_action(window, cx)),
+                            ),
+                    )
+                },
             )
-            .child(
-                row()
-                    .id("refresh")
-                    .flex_none()
-                    .rounded_md()
-                    .gap_2()
-                    .px_3()
-                    .h(px(32.))
-                    .bg(rgb(SURFACE))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .when(!loading && !matches!(self.miner, Miner::Stopping), |el| {
-                        el.cursor_pointer()
-                            .hover(|el| el.bg(rgb(LINE)))
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-                            .child(icon(IconName::Redo, 15., IRIS))
-                            .child(if failed { "Retry" } else { "Refresh" })
-                    })
-                    .when(!loading && matches!(self.miner, Miner::Stopping), |el| {
-                        el.child(label("Refresh", 13., MUTED))
-                    })
-                    .when(loading, |el| {
-                        el.child(Spinner::new().small().color(rgb(IRIS).into()))
-                            .child("Refreshing")
-                    }),
+            .when(self.panel.is_none(), |el| {
+                el.child(
+                    label("Settings", 13., IRIS)
+                        .id("settings")
+                        .px_3()
+                        .py_1()
+                        .flex_none()
+                        .rounded_md()
+                        .bg(rgb(SURFACE))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(LINE)))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(crate::priorities::Section::General, window, cx)
+                        })),
+                )
+            })
+            .when(
+                self.panel.is_none() && self.source != crate::Source::SignedOut,
+                |el| {
+                    el.child(
+                        row()
+                            .id("refresh")
+                            .flex_none()
+                            .rounded_md()
+                            .gap_2()
+                            .px_3()
+                            .h(px(32.))
+                            .bg(rgb(SURFACE))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .when(!loading && !matches!(self.miner, Miner::Stopping), |el| {
+                                el.cursor_pointer()
+                                    .hover(|el| el.bg(rgb(LINE)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                                    .child(icon(IconName::Redo, 15., IRIS))
+                                    .child(if failed { "Retry" } else { "Refresh" })
+                            })
+                            .when(!loading && matches!(self.miner, Miner::Stopping), |el| {
+                                el.child(label("Refresh", 13., MUTED))
+                            })
+                            .when(loading, |el| {
+                                el.child(Spinner::new().small().color(rgb(IRIS).into()))
+                                    .child("Refreshing")
+                            }),
+                    )
+                },
             )
     }
 
@@ -717,7 +743,10 @@ impl Render for Glosser {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .child(self.toolbar(cx))
-            .child(self.mining_bar(cx))
+            .when(
+                self.panel.is_none() && self.source != crate::Source::SignedOut,
+                |el| el.child(self.mining_bar(cx)),
+            )
             .when(
                 self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
                 |el| {
@@ -739,6 +768,8 @@ impl Render for Glosser {
             )
             .child(if let Some(editor) = &self.editor {
                 self.settings_editor(editor, cx)
+            } else if self.panel.is_some() || self.source == crate::Source::SignedOut {
+                self.account_view(cx)
             } else {
                 div()
                     .flex()

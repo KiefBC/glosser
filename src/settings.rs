@@ -150,7 +150,7 @@ impl Settings {
         }
 
         let content = serde_json::to_string_pretty(&self.settings)?;
-        fs::write(&self.settings_path, content)?;
+        crate::utils::write_private(&self.settings_path, content.as_bytes())?;
         
         self.altered = false;
         info!("Saved settings to {:?}", self.settings_path);

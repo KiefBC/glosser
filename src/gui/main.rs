@@ -1,9 +1,11 @@
+mod account;
 mod inventory;
 mod mining;
 mod model;
 mod priorities;
 mod view;
 
+use account::{Panel, Source};
 use gpui::{
     prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -19,6 +21,8 @@ use twitch_miner::settings::Settings;
 
 struct Glosser {
     inventory: Inventory,
+    source: Source,
+    panel: Option<Panel>,
     miner: Miner,
     worker: Option<mining::Worker>,
     closing: bool,
@@ -66,6 +70,8 @@ impl Glosser {
         focus.focus(window);
         let mut this = Self {
             inventory: Inventory::default(),
+            source: Source::detect(),
+            panel: None,
             miner: Miner::default(),
             worker: None,
             closing: false,
@@ -137,6 +143,9 @@ impl Glosser {
                 };
                 let previous = this.inventory.selected.clone();
                 this.miner.apply(&mut this.inventory, event);
+                if finished && matches!(this.panel, Some(Panel::SigningOut)) {
+                    this.finish_sign_out();
+                }
                 if finished && this.closing {
                     cx.quit();
                     return;
@@ -154,7 +163,12 @@ impl Glosser {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.inventory.loading || matches!(self.miner, Miner::Stopping) {
+        if self.panel.is_some()
+            || self.source == Source::SignedOut
+            || self.closing
+            || self.inventory.loading
+            || matches!(self.miner, Miner::Stopping)
+        {
             return;
         }
         if let Miner::Active { session, .. } = &self.miner {
@@ -249,11 +263,22 @@ impl Glosser {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         match key.key.as_str() {
+            "escape" if matches!(self.panel, Some(Panel::Login { .. } | Panel::Confirm(_))) => {
+                self.panel = None;
+                cx.notify();
+            }
+            "enter"
+                if self.source == Source::SignedOut
+                    && self.panel.is_none()
+                    && self.editor.is_none() =>
+            {
+                self.account_action(window, cx)
+            }
             "escape" if self.editor.is_some() => {
                 self.editor = None;
                 cx.notify();
             }
-            "f" if self.editor.is_none() && key.modifiers.secondary() => {
+            "f" if self.panel.is_none() && self.editor.is_none() && key.modifiers.secondary() => {
                 self.search.update(cx, |input, cx| input.focus(window, cx));
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
@@ -262,7 +287,9 @@ impl Glosser {
                     cx.quit();
                 }
             }
-            "up" | "down" if self.editor.is_none() && !key.modifiers.shift => {
+            "up" | "down"
+                if self.panel.is_none() && self.editor.is_none() && !key.modifiers.shift =>
+            {
                 let Some(index) = self
                     .inventory
                     .visible()
