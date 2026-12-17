@@ -20,6 +20,7 @@ type Outcome = Result<(), &'static str>;
 
 enum Command {
     Refresh,
+    Switch(i64),
     Apply(Box<Settings>),
 }
 
@@ -35,7 +36,62 @@ pub struct NowMining {
     pub reward: Reward,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChannelRow {
+    pub id: i64,
+    pub name: String,
+    pub game: String,
+    pub status: &'static str,
+    pub viewers: Option<i64>,
+    pub drops: bool,
+    pub watching: bool,
+    pub eligible: bool,
+}
+
+fn channel_rows(client: &TwitchClient) -> Vec<ChannelRow> {
+    let current = *client.watching_channel.read();
+    let ready = matches!(client.state(), State::Idle | State::Restart);
+    let mut rows: Vec<_> = client
+        .channels
+        .iter()
+        .map(|(&id, channel)| {
+            let watching = current == Some(id);
+            let Ok(channel) = channel.try_lock() else {
+                return ChannelRow {
+                    id,
+                    name: format!("Channel {id}"),
+                    game: String::new(),
+                    status: "Updating",
+                    viewers: None,
+                    drops: false,
+                    watching,
+                    eligible: false,
+                };
+            };
+            ChannelRow {
+                id,
+                name: channel.name().to_owned(),
+                game: channel.game().map(|game| game.name).unwrap_or_default(),
+                status: if channel.online() {
+                    "Online"
+                } else if channel.pending_online() {
+                    "Pending"
+                } else {
+                    "Offline"
+                },
+                viewers: channel.viewers(),
+                drops: channel.drops_enabled(),
+                watching,
+                eligible: ready && !watching && client.can_watch(&channel),
+            }
+        })
+        .collect();
+    rows.sort_by_key(|row| std::cmp::Reverse((row.watching, row.eligible, row.viewers, row.id)));
+    rows
+}
+
 pub struct Update {
+    pub channels: Vec<ChannelRow>,
     pub current: Option<Box<NowMining>>,
     pub status: String,
     pub inventory: Option<Dashboard>,
@@ -46,6 +102,7 @@ pub struct Update {
 pub enum Event {
     Changed(Update),
     Connection(bool),
+    SwitchRejected,
     Claimed(ClaimedReward),
     Finished(Outcome),
 }
@@ -98,6 +155,10 @@ impl Session {
             Worker(worker),
             receive,
         ))
+    }
+
+    pub fn switch(&self, id: i64) -> bool {
+        self.commands.try_send(Command::Switch(id)).is_ok()
     }
 
     pub fn refresh(&self) -> bool {
@@ -182,6 +243,7 @@ async fn observe(
     events: &mpsc::Sender<Event>,
 ) {
     let mut revision = None;
+    let mut last_channels = Vec::new();
     let mut socket: Option<watch::Receiver<bool>> = None;
     loop {
         tokio::select! {
@@ -189,6 +251,13 @@ async fn observe(
                 let Some(command) = command else { return };
                 let mut client = twitch.lock().await;
                 match command {
+                    Command::Switch(id) => {
+                        let accepted = client.request_channel(id);
+                        drop(client);
+                        if !accepted && events.send(Event::SwitchRejected).await.is_err() {
+                            return;
+                        }
+                    }
                     Command::Refresh => client.change_state(State::InventoryFetch),
                     Command::Apply(settings) => {
                         let network_changed = {
@@ -210,15 +279,19 @@ async fn observe(
                     return;
                 }
             }
-            changed = changes.changed() => {
-                if changed.is_err() {
+            changed = timeout(Duration::from_secs(10), changes.changed()) => {
+                if matches!(changed, Ok(Err(_))) {
                     return;
                 }
                 let (pool, update) = {
                     let client = twitch.lock().await;
+                    if changed.is_err() && !changes.has_changed().unwrap_or(true) && last_channels == channel_rows(&client) {
+                        continue;
+                    }
                     let status = *changes.borrow_and_update();
                     (client.websocket.clone(), Update::snapshot(&client, status, &mut revision))
                 };
+                last_channels.clone_from(&update.channels);
                 if events.send(Event::Changed(update)).await.is_err() {
                     return;
                 }
@@ -283,6 +356,7 @@ impl Update {
             Dashboard::from_inventory(&client.inventory, Utc::now())
         });
         Self {
+            channels: channel_rows(client),
             current,
             status,
             inventory,
@@ -403,7 +477,7 @@ impl Miner {
                 }
                 inventory.loading = update.refreshing;
             }
-            Event::Claimed(_) => {}
+            Event::Claimed(_) | Event::SwitchRejected => {}
             Event::Connection(online) => {
                 if let Self::Active { connected, .. } = self {
                     *connected = online;

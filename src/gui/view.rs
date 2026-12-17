@@ -1,5 +1,7 @@
 mod account;
 mod editor;
+mod monitor;
+use crate::monitor::Page;
 
 use crate::{
     artwork::Artwork,
@@ -473,6 +475,7 @@ impl Glosser {
                                         this.search.update(cx, |state, cx| {
                                             state.set_value("", window, cx)
                                         });
+                                        this.monitor.page = Page::Campaigns;
                                         this.inventory.search("");
                                         this.inventory.change_filter(Filter::All);
                                         this.inventory.selected = Some(id.clone());
@@ -868,11 +871,9 @@ impl Render for Glosser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible: Vec<_> = self.inventory.visible().collect();
         let selected = visible.iter().find(|c| self.inventory.is_selected(c));
-        self.artwork.show(
-            selected
-                .copied()
-                .filter(|_| self.panel.is_none() && self.editor.is_none()),
-        );
+        self.artwork.show(selected.copied().filter(|_| {
+            self.panel.is_none() && self.editor.is_none() && self.monitor.page == Page::Campaigns
+        }));
         let has_data = self
             .inventory
             .snapshot
@@ -888,7 +889,10 @@ impl Render for Glosser {
             .child(self.toolbar(cx))
             .when(
                 self.panel.is_none() && self.source != crate::Source::SignedOut,
-                |el| el.child(self.mining_bar(cx)),
+                |el| {
+                    el.child(self.mining_bar(cx))
+                        .when(self.editor.is_none(), |el| el.child(self.navigation(cx)))
+                },
             )
             .when(
                 self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
@@ -913,6 +917,10 @@ impl Render for Glosser {
                 self.settings_editor(editor, cx)
             } else if self.panel.is_some() || self.source == crate::Source::SignedOut {
                 self.account_view(cx)
+            } else if self.monitor.page == Page::Channels {
+                self.channel_list(cx)
+            } else if self.monitor.page == Page::Activity {
+                self.activity(cx)
             } else {
                 div()
                     .flex()

@@ -5,6 +5,7 @@ mod desktop;
 mod inventory;
 mod mining;
 mod model;
+mod monitor;
 mod priorities;
 #[cfg(unix)]
 mod shutdown;
@@ -22,6 +23,7 @@ use gpui_component::{
 use gpui_component_assets::Assets;
 use inventory::Inventory;
 use mining::{Miner, Session};
+use monitor::{Monitor, Page};
 use twitch_miner::settings::Settings;
 
 struct Glosser {
@@ -30,6 +32,7 @@ struct Glosser {
     source: Source,
     panel: Option<Panel>,
     miner: Miner,
+    monitor: Monitor,
     #[cfg(target_os = "macos")]
     desktop: desktop::Desktop,
     worker: Option<mining::Worker>,
@@ -42,6 +45,7 @@ struct Glosser {
     search: Entity<InputState>,
     focus: FocusHandle,
     list_scroll: ScrollHandle,
+    monitor_scroll: ScrollHandle,
     detail_scroll: ScrollHandle,
 }
 
@@ -85,6 +89,7 @@ impl Glosser {
             source: Source::detect(),
             panel: None,
             miner: Miner::default(),
+            monitor: Monitor::default(),
             #[cfg(target_os = "macos")]
             desktop: desktop::Desktop::new(window, cx),
             worker: None,
@@ -101,6 +106,7 @@ impl Glosser {
             search,
             focus,
             list_scroll: ScrollHandle::new(),
+            monitor_scroll: ScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
         #[cfg(target_os = "macos")]
@@ -147,11 +153,13 @@ impl Glosser {
             {
                 Ok(worker) => worker,
                 Err(error) => {
+                    self.monitor.log(error);
                     self.miner = Miner::Failed(error);
                     cx.notify();
                     return;
                 }
             };
+        self.monitor.log("Starting mining…");
         self.worker = Some(worker);
         self.miner = Miner::Active {
             session,
@@ -182,6 +190,9 @@ impl Glosser {
                     }
                     #[cfg(not(target_os = "macos"))]
                     let _ = claim;
+                }
+                if matches!(this.miner, Miner::Active { .. }) || finished {
+                    this.monitor.record(&event);
                 }
                 this.miner.apply(&mut this.inventory, event);
                 if finished && matches!(this.panel, Some(Panel::SigningOut)) {
@@ -214,6 +225,7 @@ impl Glosser {
         }
         if let Miner::Active { session, .. } = &self.miner {
             if session.refresh() {
+                self.monitor.log("Requested an inventory refresh.");
                 self.inventory.loading = true;
                 cx.notify();
             }
@@ -226,6 +238,13 @@ impl Glosser {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 let previous = this.inventory.selected.clone();
+                match &result {
+                    Ok(data) => this.monitor.log(format!(
+                        "Loaded {} linked campaigns.",
+                        data.campaigns.iter().filter(|c| c.linked).count()
+                    )),
+                    Err(message) => this.monitor.log(*message),
+                }
                 this.inventory.finish(result);
                 if previous != this.inventory.selected {
                     this.reveal_selection();
@@ -297,6 +316,7 @@ impl Glosser {
         }
         match self.miner.save_settings(&self.settings, &mut editor.draft) {
             Ok(()) => {
+                self.monitor.log("Settings saved.");
                 self.settings = self.editor.take().unwrap().draft;
                 self.apply_theme(cx);
                 self.inventory.set_exclusions(self.settings.exclude());
@@ -335,7 +355,9 @@ impl Glosser {
                 cx.notify();
             }
             "f" if self.panel.is_none() && self.editor.is_none() && key.modifiers.secondary() => {
+                self.monitor.page = Page::Campaigns;
                 self.search.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
             "w" if key.modifiers.secondary() => {
@@ -345,7 +367,10 @@ impl Glosser {
             }
             "q" if key.modifiers.secondary() => self.quit(cx),
             "up" | "down"
-                if self.panel.is_none() && self.editor.is_none() && !key.modifiers.shift =>
+                if self.panel.is_none()
+                    && self.editor.is_none()
+                    && self.monitor.page == Page::Campaigns
+                    && !key.modifiers.shift =>
             {
                 let Some(index) = self
                     .inventory

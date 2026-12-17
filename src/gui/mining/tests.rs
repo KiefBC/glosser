@@ -78,11 +78,17 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
     TwitchClient::process_drops(&twitch, 42, &progress("unknown", 10))
         .await
         .unwrap();
+    let mut monitor = crate::monitor::Monitor::default();
     for minutes in [10, 8, 30] {
         TwitchClient::process_drops(&twitch, 42, &progress("reward", minutes))
             .await
             .unwrap();
         let event = timeout(LIMIT, events.recv()).await.unwrap().unwrap();
+        monitor.record(&event);
+        assert!(monitor.entries[0]
+            .message
+            .contains(&format!("{minutes} / 30 min")));
+        assert!(monitor.channels[0].watching);
         miner.apply(&mut inventory, event);
         let selected = inventory.visible().next().unwrap();
         assert!(inventory.is_selected(selected));
@@ -102,6 +108,10 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
         assert_eq!(current.reward.minutes, minutes);
         assert_eq!(current.reward.required, 30);
     }
+    assert_eq!(monitor.entries.len(), 3);
+    monitor.record(&Event::Finished(Ok(())));
+    assert!(monitor.channels.is_empty());
+    assert_eq!(monitor.entries.len(), 4);
     miner.stop();
     timeout(LIMIT, observer).await.unwrap().unwrap();
     release(&twitch).await;
@@ -497,5 +507,72 @@ async fn one_notice_for_a_confirmed_claim_despite_repeated_events() {
     while let Some(event) = events.recv().await {
         assert!(!matches!(event, Event::Claimed(_)));
     }
+    release(&twitch).await;
+}
+
+#[tokio::test]
+async fn channel_list_tracks_eligibility_and_dispatches_switches_through_the_worker() {
+    let twitch = watching().await;
+    let other = Channel::from_directory(
+        twitch.clone(),
+        &json!({
+            "broadcaster":{"id":"8","login":"other"},
+            "id":2,"game":{"id":"42","displayName":"Example"},"viewersCount":300
+        }),
+        true,
+    )
+    .unwrap();
+    let other = Arc::new(Mutex::new(other));
+    let (changes, claims) = {
+        let mut c = twitch.lock().await;
+        c.channels.insert(8, other.clone());
+        c.wanted_games = vec![c.inventory[0].game.clone()];
+        let rows = channel_rows(&c);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].watching && !rows[0].eligible);
+        assert_eq!(rows[1].name, "other");
+        assert_eq!(rows[1].viewers, Some(300));
+        assert!(rows[1].eligible);
+        c.inventory[0].linked = false;
+        assert!(!channel_rows(&c)[1].eligible);
+        assert!(!c.request_channel(8));
+        c.inventory[0].linked = true;
+        let guard = other.try_lock().unwrap();
+        assert!(!channel_rows(&c)[1].eligible);
+        guard.stream.as_ref().unwrap().write().drops_enabled = false;
+        drop(guard);
+        assert!(!channel_rows(&c)[1].eligible);
+        other
+            .try_lock()
+            .unwrap()
+            .stream
+            .as_ref()
+            .unwrap()
+            .write()
+            .drops_enabled = true;
+        (c.subscribe_updates(), c.subscribe_claims())
+    };
+    let (miner, commands, _cancel) = worker();
+    let Miner::Active { session, .. } = miner else {
+        panic!()
+    };
+    let (tx, mut rx) = mpsc::channel(4);
+    let observer = tokio::spawn({
+        let twitch = twitch.clone();
+        async move { observe(&twitch, commands, changes, claims, &tx).await }
+    });
+    assert!(session.switch(7));
+    assert!(matches!(
+        timeout(LIMIT, rx.recv()).await.unwrap(),
+        Some(Event::SwitchRejected)
+    ));
+    assert!(session.switch(8));
+    let Some(Event::Changed(update)) = timeout(LIMIT, rx.recv()).await.unwrap() else {
+        panic!()
+    };
+    assert!(update.channels.iter().all(|row| !row.eligible));
+    assert_eq!(twitch.lock().await.state(), State::ChannelSwitch);
+    drop(session);
+    timeout(LIMIT, observer).await.unwrap().unwrap();
     release(&twitch).await;
 }

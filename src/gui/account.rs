@@ -359,6 +359,7 @@ impl Glosser {
             Ok(()) => {
                 self.panel = None;
                 self.inventory = Inventory::default();
+                self.monitor = Default::default();
                 self.inventory.set_exclusions(self.settings.exclude());
                 self.miner = Miner::Stopped;
                 self.reveal_selection();
