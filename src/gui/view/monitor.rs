@@ -287,6 +287,7 @@ fn channel_line(
     color: u32,
 ) -> Div {
     row()
+        .w_full()
         .gap_3()
         .px_3()
         .pb_1()
@@ -307,4 +308,22 @@ fn channel_line(
         .child(label(status.to_owned(), 12., color).w(px(72.)))
         .child(label(drops.to_owned(), 12., color).w(px(62.)))
         .child(label(viewers.to_owned(), 12., color).w(px(72.)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_rows_use_the_full_width_provided_by_the_virtual_list() {
+        let mut line = channel_line(
+            "Emiru",
+            "Path of Exile 2",
+            "Online",
+            "Enabled",
+            "13232",
+            TEXT,
+        );
+        assert_eq!(line.style().size.width, Some(gpui::relative(1.).into()));
+    }
 }
