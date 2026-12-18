@@ -181,7 +181,7 @@ impl Glosser {
                                 .truncate(),
                         ),
                 )
-                .child(label(hint.to_owned(), 12., MUTED).truncate())
+                .child(label(hint.to_owned(), 12., MUTED))
                 .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                 .into_any_element()
         };

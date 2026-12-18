@@ -140,7 +140,7 @@ impl Glosser {
                     .child(
                         label(
                             campaign.game.clone(),
-                            14.,
+                            if layout.tile < 145. { 13. } else { 14. },
                             if selected { AQUA } else { TEXT },
                         )
                         .line_height(px(18.))
