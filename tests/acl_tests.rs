@@ -42,7 +42,6 @@ fn test_acl_channel_accepts_numeric_id() {
 
 #[test]
 fn test_acl_channel_accepts_string_id() {
-    // Twitch's GraphQL returns channel IDs as strings; the port must coerce.
     let acl = AclChannel::from_json(&json!({ "id": "12345", "name": "some_user" })).unwrap();
     assert_eq!(acl.id, 12345);
 }
@@ -55,8 +54,7 @@ fn test_acl_channel_rejects_missing_or_unparsable_id() {
 
 #[test]
 fn test_acl_channel_defaults_missing_name_to_empty() {
-    // Python's `data["name"]` would raise KeyError here; the port substitutes
-    // an empty string so a malformed ACL entry cannot abort the whole parse.
+    // A missing login must not invalidate the entire allowlist.
     let acl = AclChannel::from_json(&json!({ "id": 1 })).unwrap();
     assert_eq!(acl.login, "");
 }
@@ -104,8 +102,7 @@ fn test_acl_channel_parses_into_campaign() {
 
 #[test]
 fn test_acl_channels_empty_when_disabled() {
-    // Mirrors inventory.py:353-357 -- `isEnabled: false` yields an empty list,
-    // which makes the ACL check a no-op.
+    // A disabled allowlist leaves the campaign unrestricted.
     let now = Utc::now();
     let data = json!({
         "id": "campaign-1",
@@ -233,9 +230,7 @@ fn test_get_priority_is_max_for_unwanted_game() {
     assert_eq!(guard.get_priority(&unwanted), i64::MAX);
 }
 
-// Python compares games by id here (`game not in self.wanted_games`,
-// reference_app/twitch.py:658), not by name. A name-based comparison returns
-// MAX for a wanted game whose display name differs from the stored one.
+// A different display name for the same game ID must preserve its priority.
 #[test]
 fn test_get_priority_matches_by_id_when_names_differ() {
     let client = client_with_priorities();
@@ -330,10 +325,7 @@ fn test_should_switch_always_accepts_when_watched_channel_unwatchable() {
 // Stream::gql_payload — the SendEvents mutation
 // ---------------------------------------------------------------------------
 //
-// Python's Stream.gql_payload (reference_app/channel.py:75-85) builds a
-// `GQLQuery` (constants.py:269-280): a RAW mutation string plus variables of
-// the form `{"input": {"data": <gzip+b64>, "repository": "twilight",
-// "encoding": "GZIP_B64"}}`. It is deliberately *not* a persisted query.
+// SendEvents carries the inline mutation and gzip-compressed, base64-encoded data.
 
 #[test]
 fn test_gql_payload_sends_raw_send_events_mutation() {
@@ -374,10 +366,7 @@ fn test_persisted_query_serializes_without_query_key() {
     use twitch_miner::constants::GQLPersistedQuery;
     use twitch_miner::core::twitch::GQLOperation;
 
-    // Python's GQLPersistedQuery is a dict with only operationName +
-    // extensions (reference_app/constants.py:283-295), so no "query" key may
-    // be sent. Emitting `"query": ""` alongside a persisted hash makes Twitch
-    // treat the operation as inline and reject it.
+    // Even an empty query field would make Twitch treat the request as inline.
     let p = GQLPersistedQuery::new("MyOperation", "deadbeef");
     let json = GQLOperation::from_persisted(&p).to_json();
 
@@ -398,7 +387,6 @@ fn test_gql_payload_variables_use_gzip_b64_encoding() {
 
     let input = &payload.variables["input"];
 
-    // Python sends `data`/`repository`/`encoding`, NOT an `events` array.
     assert!(
         input.get("data").is_some(),
         "variables.input must contain a `data` field, got {}",
@@ -464,14 +452,8 @@ fn test_gql_payload_serializes_without_extensions() {
 }
 
 #[test]
-fn test_remove_url_keys_matches_python_semantics() {
-    // The pattern "url": ?".+}", requires a LITERAL double-quote between } and ,
-    // (chars: " u r l " : <sp>? " . + } " ,). It therefore only matches MALFORMED
-    // JSON where the url value carries a stray trailing quote — the duplicate-quote
-    // case described at reference_app/channel.py:454-456. Well-formed entries like
-    // {"url":"a.ts"}, never match; those are left for serde_json::from_str to parse.
-    //
-    // Minimal malformed shape the pattern CAN match: "url": "abc"}",
+fn test_remove_url_keys_strips_malformed_entries_and_preserves_valid_urls() {
+    // The extra quote after the closing brace makes this URL field malformed.
     let malformed = r#""url": "abc"}","#;
     assert!(
         twitch_miner::core::channel::remove_url_keys(malformed).is_empty(),
@@ -492,8 +474,6 @@ fn test_remove_url_keys_matches_python_semantics() {
 
 #[test]
 fn test_watch_timer_fresh_is_almost_done() {
-    // A fresh timer has no live countdown, mirroring Python's
-    // `_timer_task is None` branch, so `minute_almost_done()` is true.
     let timer = WatchTimer::new();
     assert!(timer.minute_almost_done());
     assert!(timer.seconds_remaining().is_none());
@@ -515,11 +495,7 @@ fn test_watch_timer_after_start_is_not_almost_done() {
 
 #[test]
 fn test_watch_timer_start_minute_is_idempotent() {
-    // Regression: `start_minute` must NOT reset a live countdown on every call.
-    // Python's `start_timer` only re-arms when `_timer_task is None`; the Rust
-    // port re-arms only once the current minute is (almost) done. Without this,
-    // the watch loop reset the deadline each iteration and `minute_almost_done`
-    // never fired.
+    // Resetting the timer on every watch request would postpone the progress check indefinitely.
     let mut timer = WatchTimer::new();
     timer.start_minute();
     // Let ~1s elapse so the countdown is observably in progress, then call
@@ -537,8 +513,6 @@ fn test_watch_timer_start_minute_is_idempotent() {
 
 #[test]
 fn test_watch_timer_stop_makes_almost_done() {
-    // `stop_minute` clears the deadline, returning to the `_timer_task is None`
-    // state where `minute_almost_done()` is always true.
     let mut timer = WatchTimer::new();
     timer.start_minute();
     assert!(!timer.minute_almost_done());

@@ -74,12 +74,8 @@ pub fn chunk<T: Clone>(items: &[T], chunk_size: usize) -> Vec<Vec<T>> {
         .collect()
 }
 
-/// Game information
-///
-/// Identity is the game `id` alone — mirroring Python's `Game.__eq__`/`__hash__`,
-/// which compare only `id`. `name` and `slug` are display/API fields and differ
-/// between sources for the same game, so including them in `PartialEq` would
-/// make `wanted_games.contains(..)` miss matches.
+/// Game equality and hashing use only the ID because the name and slug can
+/// vary between the stream directory and campaign inventory.
 #[derive(Debug, Clone)]
 pub struct Game {
     pub id: u64,

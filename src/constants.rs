@@ -39,11 +39,7 @@ pub const ONLINE_DELAY_SECONDS: u64 = 120;
 /// Watch interval in seconds
 pub const WATCH_INTERVAL_SECONDS: u64 = 20;
 
-/// Threshold (in seconds remaining within the current minute) below which the
-/// watch loop treats the minute as "almost done" and proactively queries GQL or
-/// bumps minutes, because Twitch may have temporarily stopped reporting drop
-/// progress. Mirrors Python's `CampaignProgress.ALMOST_DONE_SECONDS`
-/// (reference_app/gui.py:638).
+/// Seconds left in a watch minute when the miner can check for missing progress.
 pub const ALMOST_DONE_SECONDS: u64 = 10;
 
 /// Whether the application is packaged (e.g., in an AppImage or executable)
@@ -173,8 +169,7 @@ pub mod client_type {
     }
 }
 
-/// Recursively merge `overlay` into `base` in place, mirroring Python's
-/// `_merge_vars`: nested objects merge recursively, scalars overwrite.
+/// Merge nested objects in place and replace other values with the overlay.
 fn deep_merge_vars(base: &mut serde_json::Value, overlay: &serde_json::Value) {
     let (Some(base_obj), Some(overlay_obj)) = (base.as_object_mut(), overlay.as_object()) else {
         *base = overlay.clone();
@@ -197,12 +192,7 @@ pub fn deep_merge_vars_pub(base: &mut serde_json::Value, overlay: &serde_json::V
     deep_merge_vars(base, overlay);
 }
 
-/// GQL query definition carrying a raw query string, mirroring Python's
-/// `GQLQuery` (reference_app/constants.py:269-280).
-///
-/// Unlike [`GQLPersistedQuery`] this has no persisted-query hash: the whole
-/// operation is sent inline, and the payload is passed gzip-compressed and
-/// base64-encoded under `input.data`.
+/// An inline GraphQL operation with a compressed event payload in `input.data`.
 #[derive(Debug, Clone)]
 pub struct GQLQuery {
     pub query: String,
@@ -210,11 +200,7 @@ pub struct GQLQuery {
 }
 
 impl GQLQuery {
-    /// Build a raw query from the mutation text and its gzip+base64 payload.
-    ///
-    /// The variable shape is fixed: `{"input": {"data", "repository",
-    /// "encoding"}}`, matching Python's `GQLQuery.__init__`
-    /// (reference_app/constants.py:271-279).
+    /// Build a mutation with the base64-encoded gzip data, repository and encoding.
     pub fn new(query: &str, g64data: &str) -> Self {
         Self {
             query: query.to_string(),
@@ -247,8 +233,6 @@ impl GQLPersistedQuery {
     }
 
     pub fn with_variables(mut self, variables: serde_json::Value) -> Self {
-        // Deep-merge into the existing base variables, mirroring Python's
-        // _merge_vars: nested objects are merged recursively, scalars overwrite.
         match self.variables.take() {
             Some(mut base) => {
                 deep_merge_vars(&mut base, &variables);

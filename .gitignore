@@ -10,9 +10,6 @@ cookies
 # Documentation (moved to docs/)
 docs/
 
-# Cloned Python reference repo
-reference_app/
-
 # Shell scripts
 *.sh
 

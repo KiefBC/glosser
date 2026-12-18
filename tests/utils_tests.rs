@@ -41,11 +41,7 @@ fn test_game_is_special() {
     assert!(!normal.is_special());
 }
 
-// `Game` identity is the id alone, mirroring Python's `Game.__eq__`
-// (reference_app/utils.py:436-439) and `__hash__`, which use only `id`.
-// `name` and `slug` are display/API fields that differ between sources for the
-// same game, so a derived all-fields `PartialEq` would make
-// `wanted_games.contains(..)` and `get_priority` silently miss matches.
+// Game identity must survive changes to display names and slugs across Twitch responses.
 #[test]
 fn test_game_equality_ignores_name_and_slug() {
     let a = Game::new(51620, "World of Warcraft".to_string());

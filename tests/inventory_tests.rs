@@ -1,8 +1,4 @@
-//! Integration tests for the drop earn predicates in `core::inventory`.
-//!
-//! These exercise the Python-parity logic in `BaseDrop`/`TimedDrop`/
-//! `DropsCampaign` (reference_app/inventory.py) using synthetic campaign
-//! payloads, so no network access is required.
+//! Test drop and campaign eligibility with synthetic inventory data.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -476,7 +472,7 @@ fn test_campaign_bump_minutes_noop_when_nothing_earnable() {
 }
 
 // ---------------------------------------------------------------------------
-// Availability (LowAvblFirst sort parity)
+// Availability for campaign ranking
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -536,12 +532,7 @@ fn test_availability_infinite_when_drop_complete() {
 
 #[test]
 fn test_availability_is_min_across_drops() {
-    // `availability()` folds with min, matching Python's
-    // `min(d.availability for d in self.drops)`. Because `inf` is the largest
-    // value, an expired drop does NOT make the campaign availability infinite --
-    // the min keeps the finite (most-earnable) drop. Availability is a
-    // "how long will this take" scale where inf means "never", so min is the
-    // correct fold.
+    // An expired drop has infinite availability, so it cannot displace a finite minimum.
     let mut data = campaign_json(12345);
     let past = Utc::now() - chrono::Duration::hours(1);
     data["timeBasedDrops"] = json!([

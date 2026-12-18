@@ -165,18 +165,8 @@ impl AuthState {
         }
     }
 
-    /// Perform browser-based login
-    ///
-    /// Mirrors the Python app's `_browser_login`: opens the real
-    /// `https://www.twitch.tv/login` page with `redirect_uri` set to
-    /// `https://www.twitch.tv/`, so after login Twitch lands on its own origin
-    /// with the token in the URL fragment (`#access_token=...`). Fragments are
-    /// never sent to servers, so we also serve a small local page: if the
-    /// browser ends up on `127.0.0.1:6346` (e.g. Twitch redirected to a
-    /// registered localhost redirect URI), its JS reads the fragment and POSTs
-    /// the token back. Additionally, a manual fallback: the user can paste the
-    /// full URL (with `#access_token=...`) from the address bar into the local
-    /// page's form.
+    /// Open Twitch sign-in and wait up to five minutes for the local login form.
+    /// The access token is in the URL fragment, which browsers omit from HTTP requests.
     async fn browser_login(&mut self, twitch: &mut TwitchClient) -> Result<String> {
         let client_info = twitch.client_type().clone();
         let port = 6346u16;
@@ -185,8 +175,6 @@ impl AuthState {
             .await
             .context("Failed to bind local login server")?;
 
-        // Same redirect URI the Python app uses for the ANDROID_APP client:
-        // "https://www.twitch.tv/" exactly.
         let login_url = format!(
             "https://www.twitch.tv/login?client_id={}&redirect_params=client_id%3D{}%26redirect_uri%3D{}%26response_type%3Dtoken",
             client_info.client_id,
@@ -236,9 +224,9 @@ impl AuthState {
 
     const FALLBACK_PAGE: &'static str = r#"<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>Twitch Drops Miner - Login</title></head>
+<head><meta charset="utf-8"><title>Twitch Glosser - Login</title></head>
 <body style="font-family:sans-serif;padding:2rem">
-<h2>Twitch Drops Miner</h2>
+<h2>Twitch Glosser</h2>
 <p>Waiting for login to complete in the browser...</p>
 <p>If the browser window closed without finishing, copy the <b>full URL from the
 address bar</b> (it should contain <code>#access_token=</code>) and paste it below:</p>
@@ -271,7 +259,7 @@ function submitUrl() {
     if (token) {
         fetch("/token?t=" + encodeURIComponent(token))
             .then(function() {
-                document.body.innerHTML = "<div style='font-family:sans-serif;padding:2rem'><h2>Login successful</h2><p>You can close this window and return to the miner.</p></div>";
+                document.body.innerHTML = "<div style='font-family:sans-serif;padding:2rem'><h2>Login successful</h2><p>You can close this window and return to Twitch Glosser.</p></div>";
             })
             .catch(function() {});
     }
@@ -467,8 +455,7 @@ impl GQLOperation {
         self
     }
 
-    /// Build an operation from a persisted-query template.
-    /// Mirrors Python's GQLPersistedQuery.with_variables (a deep merge).
+    /// Copy the persisted query hash and default variables into a new operation.
     pub fn from_persisted(query: &crate::constants::GQLPersistedQuery) -> Self {
         let mut op = Self::new(&query.operation_name, "").with_query_hash(&query.sha256);
         if let Some(variables) = &query.variables {
@@ -477,12 +464,7 @@ impl GQLOperation {
         op
     }
 
-    /// Build an operation from a raw query, mirroring Python's `GQLQuery`
-    /// (reference_app/constants.py:269-280).
-    ///
-    /// The operation name is left empty because Twitch infers it from the
-    /// inline `query` text; no `extensions` block is emitted, since a raw
-    /// query has no persisted hash.
+    /// Build an inline operation. Twitch infers its name from the query text.
     pub fn from_gql_query(query: &crate::constants::GQLQuery) -> Self {
         Self::new("", &query.query).with_variables(query.variables.clone())
     }
@@ -492,10 +474,7 @@ impl GQLOperation {
             "operationName": self.operation_name,
         });
 
-        // Python's GQLQuery/GQLPersistedQuery are plain dicts
-        // (JsonType = Dict[str, Any], reference_app/constants.py:111), so a
-        // persisted query serializes without a "query" key and a raw query
-        // without an "operationName". Only emit what is actually populated.
+        // An empty query field would cause Twitch to treat a persisted operation as inline.
         if !self.query.is_empty() {
             obj["query"] = serde_json::Value::String(self.query.clone());
         }
@@ -512,20 +491,10 @@ impl GQLOperation {
     }
 }
 
-/// Headless stand-in for the GUI's `CampaignProgress` countdown timer.
-///
-/// Python's `CampaignProgress` runs `_timer_loop`, counting `_seconds` down from
-/// 60 one per second while a drop is actively mining, and exposes
-/// `minute_almost_done()` = `_timer_task is None || _seconds <= ALMOST_DONE_SECONDS`
-/// (reference_app/gui.py:735-760). The CLI has no GUI event loop, so this type
-/// reproduces the same gating from a monotonic deadline: `minute_almost_done`
-/// returns true once the current mining minute is within `ALMOST_DONE_SECONDS`
-/// of rolling over, or immediately when no drop is mining (mirroring the
-/// `_timer_task is None` branch).
+/// Track watch minutes using a monotonic clock so system clock changes cannot skew progress.
 #[derive(Debug, Default)]
 pub struct WatchTimer {
-    /// Monotonic instant at which the current mining minute rolls over. `None`
-    /// when no drop is mining (the Python `_timer_task is None` state).
+    /// Start of the current watch minute, or `None` when idle.
     minute_deadline: Option<std::time::Instant>,
 }
 
@@ -534,27 +503,20 @@ impl WatchTimer {
         Self::default()
     }
 
-    /// Begin a one-minute countdown, mirroring Python's `start_timer`
-    /// (reference_app/gui.py:743-751). Like Python's `if self._timer_task is
-    /// None` guard, this is idempotent: an already-running countdown is left
-    /// untouched so the minute keeps counting down across watch-loop
-    /// iterations instead of being reset on every iteration. Only re-arms once
-    /// the current deadline has rolled over (or after `stop_minute`).
+    /// Start a minute when idle or near rollover. Repeated watch requests earlier
+    /// in the minute must leave the start time unchanged.
     pub fn start_minute(&mut self) {
         if self.minute_almost_done() {
             self.minute_deadline = Some(std::time::Instant::now());
         }
     }
 
-    /// Stop counting down, mirroring Python's `stop_timer` / the
-    /// `_timer_task = None` state. After this, `minute_almost_done` is always
-    /// true.
+    /// Clear the current minute so the next progress check can run immediately.
     pub fn stop_minute(&mut self) {
         self.minute_deadline = None;
     }
 
-    /// Seconds remaining within the current mining minute, or `None` when no
-    /// drop is mining (the `_timer_task is None` state).
+    /// Seconds left in this minute, or `None` while idle.
     pub fn seconds_remaining(&self) -> Option<u64> {
         let deadline = self.minute_deadline?;
         let elapsed = deadline.elapsed().as_secs();
@@ -562,13 +524,9 @@ impl WatchTimer {
         Some(60u64.saturating_sub(elapsed))
     }
 
-    /// Faithful port of Python's `CampaignProgress.minute_almost_done`
-    /// (reference_app/gui.py:758-760): true when no drop is mining (the
-    /// `_timer_task is None` branch) or when the current minute is within
-    /// `ALMOST_DONE_SECONDS` of rolling over.
+    /// Whether the timer is idle or within `ALMOST_DONE_SECONDS` of rollover.
     pub fn minute_almost_done(&self) -> bool {
         match self.seconds_remaining() {
-            // No active timer: Python returns true via `_timer_task is None`.
             None => true,
             Some(remaining) => remaining <= crate::constants::ALMOST_DONE_SECONDS,
         }
@@ -627,10 +585,7 @@ pub struct TwitchClient {
     progress_revision: u64,
     pub cookie_store: Arc<crate::core::cookies::TrackingCookieStore>,
     pub settings: Arc<RwLock<crate::settings::Settings>>,
-    /// Headless stand-in for the GUI's `CampaignProgress` countdown timer.
-    /// Tracks seconds remaining within the current mining minute so the watch
-    /// loop can reproduce Python's `minute_almost_done()` gating
-    /// (reference_app/gui.py:758-760) without a GUI event loop.
+    /// Shared timer for progress checks in the watch loop.
     pub watch_timer: Arc<RwLock<WatchTimer>>,
 }
 
@@ -1112,7 +1067,7 @@ impl TwitchClient {
             .write()
             .retain(|id, _| self.drops.contains_key(id));
 
-        // Populate mnt_triggers with campaign time triggers (Python: twitch.py:1570-1609)
+        // Schedule checks at campaign and drop start and end times.
         self.mnt_triggers.clear();
         let mut switch_triggers: std::collections::HashSet<chrono::DateTime<chrono::Utc>> = std::collections::HashSet::new();
         let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
@@ -1152,7 +1107,6 @@ impl TwitchClient {
 
         debug!("Fetched {} campaigns with {} maintenance triggers", self.inventory.len(), self.mnt_triggers.len());
 
-        // Restart maintenance task (Python: twitch.py:1611-1613)
         self.start_maintenance_task().await;
         self.updates.send_replace(InventoryStatus::Ready);
 
@@ -1168,7 +1122,7 @@ impl TwitchClient {
         }
     }
 
-    /// Start the maintenance task (Python: twitch.py:1038-1067)
+    /// Replace the running maintenance task with one using the latest schedule.
     async fn start_maintenance_task(&mut self) {
         // Cancel existing task if running
         if let Some(task) = self.mnt_task.take() {
@@ -1238,8 +1192,7 @@ impl TwitchClient {
 
     /// Fetch channels from ACL (campaign-based)
     pub async fn fetch_acl_channels(&mut self, campaigns: &[crate::core::inventory::DropsCampaign]) -> Result<Vec<serde_json::Value>> {
-        // Collect unique ACL channels (id + login) directly from each campaign's
-        // `allowed_channels`, mirroring reference_app/inventory.py:352-356.
+        // Deduplicate channels by ID across campaign allowlists.
         let mut by_id: std::collections::HashMap<String, serde_json::Value> =
             std::collections::HashMap::new();
 
@@ -1639,10 +1592,7 @@ impl TwitchClient {
         info!("{}", message);
     }
 
-    /// Get priority for a channel (0 = highest, MAX_INT = lowest)
-    /// Mirrors Python's get_priority (twitch.py:648): returns MAX_INT when the
-    /// channel is offline/game-less or streaming a game we don't care about,
-    /// otherwise the index of the game in wanted_games.
+    /// Return the game’s zero-based rank, or `i64::MAX` if the channel has no wanted game.
     pub fn get_priority(&self, channel: &crate::core::channel::Channel) -> i64 {
         let max_int = i64::MAX;
         match channel.game() {
@@ -1656,8 +1606,8 @@ impl TwitchClient {
         }
     }
 
-    /// Get the active campaign for a channel (or the watching channel if none specified).
-    /// Mirrors Python's get_active_campaign (twitch.py:1615-1629).
+    /// Find the eligible campaign with the least watch time remaining on the given
+    /// channel, defaulting to the channel being watched.
     pub fn get_active_campaign(&self, channel: Option<&crate::core::channel::Channel>) -> Option<crate::core::inventory::DropsCampaign> {
         if self.wanted_games.is_empty() {
             return None;
@@ -1678,8 +1628,7 @@ impl TwitchClient {
             .cloned()
     }
 
-    /// Determines if the given channel qualifies as a watching candidate.
-    /// Mirrors Python's can_watch (twitch.py:1069).
+    /// Check whether this live channel can earn progress on an eligible campaign.
     pub fn can_watch(&self, channel: &crate::core::channel::Channel) -> bool {
         // exit early if stream is offline
         if !channel.online() {
@@ -1700,10 +1649,7 @@ impl TwitchClient {
         })
     }
 
-    /// Determines if the given channel qualifies as a switch candidate.
-    /// Mirrors Python's should_switch (twitch.py:1091).
-    ///
-    /// `watching_id` is the currently-watched channel's ID, or `None`.
+    /// Compare a candidate with the watched channel by ID, skipping a switch to itself.
     pub async fn should_switch_id(&self, channel: &crate::core::channel::Channel, watching_id: Option<i64>) -> bool {
         match watching_id {
             None => self.should_switch(channel, None),
@@ -1718,8 +1664,7 @@ impl TwitchClient {
         }
     }
 
-    /// Determines if the given channel qualifies as a switch candidate.
-    /// Mirrors Python's should_switch (twitch.py:1091).
+    /// Prefer higher-ranked games and break ties in favor of allowlisted channels.
     pub fn should_switch(
         &self,
         channel: &crate::core::channel::Channel,
@@ -1745,8 +1690,7 @@ impl TwitchClient {
             || (channel_order == watching_order && channel.acl_based && !watching.acl_based)
     }
 
-    /// Start watching the given channel.
-    /// Mirrors Python's watch (twitch.py:1110).
+    /// Start watching the selected channel.
     pub async fn watch(&self, channel_id: i64, update_status: bool) {
         let name = if update_status {
             match self.channels.get(&channel_id) {
@@ -1768,7 +1712,6 @@ impl TwitchClient {
     }
 
     /// Stop watching the current channel.
-    /// Mirrors Python's stop_watching (twitch.py:1119).
     pub fn stop_watching(&self) {
         if self.watching_channel.write().take().is_some() {
             self.notify_update();
@@ -1800,8 +1743,7 @@ impl TwitchClient {
         }
     }
 
-    /// React to a channel's stream being created, replaced or dropped.
-    /// Mirrors Python's on_channel_update (twitch.py:1181-1237).
+    /// Handle a stream starting, changing or going offline.
     pub async fn on_channel_update(
         client: &Arc<tokio::sync::Mutex<Self>>,
         channel: &crate::core::channel::Channel,
@@ -1864,8 +1806,7 @@ impl TwitchClient {
         }
     }
 
-    /// Signal the watch loop to restart (pick a new channel sooner).
-    /// Mirrors Python's restart_watching (twitch.py:1124).
+    /// Wake the watch loop to reconsider its channel.
     pub fn restart_watching(&self) {
         self.watching_restart.notify_waiters();
     }
@@ -2044,7 +1985,7 @@ impl TwitchClient {
                         continue;
                     }
 
-                    // Sort campaigns based on priority_mode (Python lines 744-755)
+                    // Sort by campaign urgency before applying the stable game ranking.
                     let mut sorted_campaigns: Vec<crate::core::inventory::DropsCampaign> = client.inventory.clone();
                     let priority_only = {
                         let priority_mode = client.settings.read().priority_mode();
@@ -2125,7 +2066,6 @@ impl TwitchClient {
                 State::ChannelsCleanup => {
                     info!("State: ChannelsCleanup");
 
-                    // Use and reset the full_cleanup flag (Python lines 773, 790)
                     let full_cleanup = client.full_cleanup;
                     client.full_cleanup = false;
                     
@@ -2152,9 +2092,7 @@ impl TwitchClient {
                         for channel_id in &to_remove_channels {
                             if let Some(channel_arc) = client.channels.remove(channel_id) {
                                 let channel_lock = channel_arc.lock().await;
-                                // Call remove() to cancel pending tasks (Python: channel.py:390)
-                                // We can't call remove(self) since we only have a lock, not ownership
-                                // For now, just abort the pending task if it exists
+                                // A removed channel no longer needs a delayed stream check.
                                 if let Some(handle) = &channel_lock.pending_stream_up {
                                     handle.abort();
                                 }
@@ -2198,9 +2136,7 @@ impl TwitchClient {
                     let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
                     
                     for campaign in &client.inventory {
-                        // Python compares by game id here (twitch.py:759
-                        // `game not in self.wanted_games`); `game.name` is used
-                        // only for the separate exclude/priority list lookups.
+                        // Game membership uses IDs. Exclusions and priority settings use names.
                         let is_wanted = client.wanted_games.contains(&campaign.game);
 
                         if !is_wanted {
@@ -2703,8 +2639,7 @@ impl TwitchClient {
         }
     }
 
-    /// Process websocket message for stream state changes.
-    /// Mirrors Python's process_stream_state (twitch.py:1129-1153).
+    /// Handle stream state changes from the WebSocket.
     pub async fn process_stream_state(
         twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
         channel_id: i64,
@@ -2761,8 +2696,7 @@ impl TwitchClient {
         Ok(())
     }
 
-    /// Process websocket message for broadcast settings updates (title, game, tags).
-    /// Mirrors Python's process_stream_update (twitch.py:1155-1180).
+    /// Handle broadcast settings updates from the WebSocket.
     pub async fn process_stream_update(
         twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
         channel_id: i64,
@@ -2800,11 +2734,8 @@ impl TwitchClient {
         Ok(())
     }
 
-    /// Process websocket message for drop progress and claims.
-    /// Takes the client `Arc` and acquires the twitch lock in tight scopes,
-    /// releasing it before any channel lock so the lock order is always
-    /// Channel -> Twitch (matching the watch loop) and never inverting with the
-    /// websocket handler. Mirrors Python's process_drops (twitch.py:1239).
+    /// Handle drop progress and claims. Release the client lock before locking
+    /// a channel to preserve the watch loop’s lock order.
     pub async fn process_drops(
         twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
         _user_id: i64,
@@ -2832,8 +2763,7 @@ impl TwitchClient {
                 return Ok(());
             };
 
-            // Re-fetch current drop via GQL to check if next drop is available
-            // Python waits 4 seconds before starting the loop
+            // Give Twitch time to publish the next drop before polling.
             tokio::time::sleep(Duration::from_secs(4)).await;
 
             // Get the channel we're watching (watching_channel is an inner lock,
@@ -2877,7 +2807,6 @@ impl TwitchClient {
                         }
                     }
 
-                    // Wait 2 seconds before next attempt (Python uses 2s, not 4s)
                     if attempts < max_attempts {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                     }
@@ -2888,8 +2817,7 @@ impl TwitchClient {
                 }
             }
 
-            // Check if the campaign we just claimed from can still earn on this channel
-            // Python: if campaign.can_earn(watching_channel) → restart_watching, else → INVENTORY_FETCH
+            // Check whether the same channel can earn another drop in this campaign.
             let watching_channel_id = {
                 let client = twitch.lock().await;
                 let watching = client.watching_channel.read();
@@ -3020,7 +2948,7 @@ impl Clone for AuthState {
         }
     }
 }
-/// Render a `drops_enabled` flag the way `on_channel_update` does in Python.
+
 fn drops_flag(enabled: bool) -> &'static str {
     if enabled { "✔" } else { "❌" }
 }

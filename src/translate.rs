@@ -328,7 +328,6 @@ impl Translator {
     }
 
     fn default_translation() -> Translation {
-        // Simplified default translation - in a real implementation, this would be the full default_translation from translate.py
         Translation {
             language_name: DEFAULT_LANG.to_string(),
             status: StatusMessages {
@@ -388,7 +387,7 @@ impl Translator {
                     help: "Help".to_string(),
                 },
                 tray: GuiTray {
-                    notification_title: "Twitch Drops Miner".to_string(),
+                    notification_title: "Twitch Glosser".to_string(),
                     minimize: "Minimize".to_string(),
                     show: "Show".to_string(),
                     quit: "Quit".to_string(),

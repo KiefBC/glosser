@@ -435,9 +435,7 @@ impl TimedDrop {
     }
 }
 
-/// ACL-allowed channel entry, mirroring Python's `Channel.from_acl`
-/// (reference_app/channel.py:190-198, reference_app/inventory.py:352-356):
-/// preserves the real login/displayName from `allow.channels[]`.
+/// A campaign allowlist entry with the channel login and display name from Twitch.
 #[derive(Debug, Clone)]
 pub struct AclChannel {
     pub id: i64,
@@ -631,8 +629,7 @@ impl DropsCampaign {
         self.drops().all(|d| d.base.is_claimed || d.required_minutes <= 0)
     }
 
-    /// Check if this campaign can earn on the given channel (or any channel if None).
-    /// Mirrors Python's _base_can_earn (reference_app/inventory.py:448-467).
+    /// Check campaign eligibility, optionally restricting it to a channel.
     pub fn base_can_earn(&self, channel: Option<&crate::core::channel::Channel>) -> bool {
         self.channel_matches(channel, false)
     }
