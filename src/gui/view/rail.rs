@@ -26,6 +26,18 @@ fn tool(
 }
 
 impl Glosser {
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
+        self.editor = None;
+        self.monitor.page = page;
+        if page == Page::Channels && !self.monitor.channels.is_empty() {
+            self.channel_scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+        self.monitor_scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
     pub(super) fn rail(&self, signed_in: bool, cx: &Context<Self>) -> Div {
         let rail = column()
             .flex_none()
@@ -40,10 +52,25 @@ impl Glosser {
                 column()
                     .id("cove")
                     .items_center()
-                    .mb_3()
+                    .w(px(46.))
+                    .py_1()
+                    .rounded(px(10.))
+                    .mb_1()
                     .child(water::mark(32.))
                     .child(mono("COVE", 10., AQUA))
-                    .tooltip(|window, cx| Tooltip::new("Twitch Glosser · Cove").build(window, cx)),
+                    .when(signed_in || self.editor.is_some(), |el| {
+                        let hint = if self.editor.is_some() {
+                            "Home · Discard unsaved settings"
+                        } else {
+                            "Home · Campaigns"
+                        };
+                        el.cursor_pointer()
+                            .hover(|el| el.bg(rgb(SURFACE)))
+                            .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Campaigns, window, cx);
+                            }))
+                    }),
             )
             .when(signed_in && self.editor.is_none(), |el| {
                 el.children(
@@ -60,14 +87,7 @@ impl Glosser {
                         };
                         tool(title, hint, symbol, self.monitor.page == page).on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.focus.focus(window);
-                                this.monitor.page = page;
-                                if page == Page::Channels && !this.monitor.channels.is_empty() {
-                                    this.channel_scroll
-                                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
-                                }
-                                this.monitor_scroll.set_offset(Default::default());
-                                cx.notify();
+                                this.navigate(page, window, cx);
                             },
                         ))
                     }),

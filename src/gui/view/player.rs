@@ -139,7 +139,7 @@ impl Glosser {
         };
         let mode = priorities::mode_label(self.settings.priority_mode());
         let settings = format!("{mode} · Auto-claim on");
-        let (art, info) = if let Some(live) = live {
+        let info = if let Some(live) = live {
             let art = live
                 .reward
                 .images
@@ -147,10 +147,13 @@ impl Glosser {
                 .find_map(|url| self.artwork.paths.get(url))
                 .map(|path| thumbnail(path, 51., 51.).rounded(px(11.)))
                 .unwrap_or_else(|| row().child(icon(IconName::Star, 24., MINT)));
-            (
-                ring::gauge(86., fraction, MINT, art),
-                self.live_info(live, cx),
-            )
+            row()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.))
+                .child(ring::gauge(86., fraction, MINT, art))
+                .child(self.live_info(live, cx))
+                .into_any_element()
         } else {
             let hint = match &self.miner {
                 Miner::Stopped if self.inventory.loading => "Checking linked accounts…",
@@ -163,28 +166,24 @@ impl Glosser {
                 _ => &settings,
             };
             let detail = format!("{message}\n{hint}");
-            let art = row()
-                .flex_none()
-                .size(px(78.))
-                .mx(px(4.))
-                .justify_center()
-                .rounded(px(13.))
-                .overflow_hidden()
-                .child(water::landscape("Cove"));
-            let info = column()
+            column()
+                .id("session-message")
                 .min_w_0()
                 .flex_1()
                 .gap_1()
-                .child(mono("SESSION", 10., tint))
                 .child(
-                    label(message.to_owned(), 16., TEXT)
-                        .font_weight(FontWeight::BOLD)
-                        .truncate()
-                        .id("session-message")
-                        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
+                    row()
+                        .gap_2()
+                        .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(tint)))
+                        .child(
+                            label(message.to_owned(), 15., TEXT)
+                                .font_weight(FontWeight::BOLD)
+                                .truncate(),
+                        ),
                 )
-                .child(label(hint.to_owned(), 12., MUTED));
-            (art, info)
+                .child(label(hint.to_owned(), 12., MUTED).truncate())
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                .into_any_element()
         };
         let primary = if !enabled {
             SURFACE
@@ -192,6 +191,34 @@ impl Glosser {
             PINK
         } else {
             AQUA
+        };
+        let foreground = if enabled { INK } else { MUTED };
+        let hover = if active { 0xffc5d4 } else { HOVER };
+        let toggle = if live.is_some() {
+            column()
+                .w(px(73.))
+                .items_center()
+                .gap_1()
+                .child(
+                    row()
+                        .size(px(47.))
+                        .rounded_full()
+                        .justify_center()
+                        .bg(rgb(primary))
+                        .when(enabled, |el| el.hover(move |el| el.bg(rgb(hover))))
+                        .child(playback(active, foreground)),
+                )
+                .child(label(button, 11., TEXT).font_weight(FontWeight::SEMIBOLD))
+        } else {
+            row()
+                .gap_2()
+                .px_3()
+                .h(px(36.))
+                .rounded_full()
+                .bg(rgb(primary))
+                .when(enabled, |el| el.hover(move |el| el.bg(rgb(hover))))
+                .child(playback(active, foreground))
+                .child(label(button, 13., foreground).font_weight(FontWeight::SEMIBOLD))
         };
         let controls = row()
             .gap_2()
@@ -213,43 +240,19 @@ impl Glosser {
                         this.open_settings(Section::Priorities, window, cx)
                     })),
             )
-            .child(
-                column()
-                    .id("toggle-mining")
-                    .w(px(73.))
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        row()
-                            .size(px(47.))
-                            .rounded_full()
-                            .justify_center()
-                            .bg(rgb(primary))
-                            .when(enabled, |el| {
-                                el.hover(move |el| {
-                                    el.bg(rgb(if active { 0xffc5d4 } else { HOVER }))
-                                })
-                            })
-                            .child(playback(active, if enabled { INK } else { MUTED })),
-                    )
-                    .child(
-                        label(button, 11., if enabled { TEXT } else { MUTED })
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .when(enabled, |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_mining(cx)))
-                    }),
-            );
+            .child(toggle.id("toggle-mining").when(enabled, |el| {
+                el.cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mining(cx)))
+            }));
         row()
             .border_1()
             .rounded(px(16.))
             .relative()
             .flex_none()
-            .h(px(gallery::PLAYER))
+            .h(px(if live.is_some() { gallery::PLAYER } else { 68. }))
             .mx(px(gallery::GUTTER))
             .mb(px(gallery::GUTTER))
-            .px(px(10.))
+            .px(px(if live.is_some() { 10. } else { 16. }))
             .gap(px(10.))
             .overflow_hidden()
             .bg(gradient(115., 0x23536ac7, 0x111d36e6))
@@ -258,8 +261,7 @@ impl Glosser {
             } else {
                 0x9eeaff4d
             }))
-            .child(water::swell())
-            .child(art)
+            .when(live.is_some(), |el| el.child(water::swell()))
             .child(info)
             .child(controls)
     }

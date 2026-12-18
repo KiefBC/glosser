@@ -43,19 +43,11 @@ impl Glosser {
                         .justify_center()
                         .gap_3()
                         .pb_5()
-                        .child(
-                            div()
-                                .w(px(288.))
-                                .h(px(84.))
-                                .rounded_lg()
-                                .overflow_hidden()
-                                .child(water::landscape("Channels")),
-                        )
                         .child(display(
                             if active {
                                 "Looking for channels"
                             } else {
-                                "No streams selected"
+                                "No stream selected"
                             },
                             19.,
                         ))

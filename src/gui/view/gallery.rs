@@ -1,12 +1,12 @@
 use super::*;
 
-const GAP: f32 = 11.;
-const CAPTION: f32 = 40.;
+const GAP: f32 = 10.;
+const CAPTION: f32 = 54.;
 const BORDER: f32 = 2.;
 pub(super) const GUTTER: f32 = 16.;
 pub(super) const RAIL_WIDTH: f32 = 58.;
-pub(super) const PLAYER: f32 = 106.;
-const FILTERS: f32 = 98.;
+pub(super) const PLAYER: f32 = 96.;
+const FILTERS: f32 = 86.;
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
@@ -81,83 +81,34 @@ impl Glosser {
             .child(
                 row()
                     .absolute()
-                    .top(px(6.))
-                    .left(px(6.))
-                    .right(px(6.))
-                    .gap_1()
-                    .when(live.is_some(), |el| {
-                        el.child(
-                            row()
-                                .gap_1()
-                                .rounded_full()
-                                .px_2()
-                                .py_1()
-                                .bg(rgba(0x081c25ed))
-                                .child(div().size(px(6.)).rounded_full().bg(rgb(MINT)))
-                                .child(mono("LIVE", 10., MINT)),
-                        )
-                    })
-                    .when(campaign.status != "Active" && live.is_none(), |el| {
-                        el.child(
-                            status(campaign)
-                                .bg(rgba(0x071422ed))
-                                .rounded_full()
-                                .px_2()
-                                .py_1(),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .when(!campaign.linked, |el| {
-                        el.child(
-                            row()
-                                .flex_none()
-                                .size(px(22.))
-                                .rounded_full()
-                                .justify_center()
-                                .bg(rgba(0x071422ed))
-                                .child(icon(IconName::CircleUser, 14., GOLD)),
-                        )
+                    .bottom(px(7.))
+                    .left(px(7.))
+                    .bg(rgba(0x071422ed))
+                    .rounded_full()
+                    .px_2()
+                    .py_1()
+                    .child(if live.is_some() {
+                        row()
+                            .gap_1p5()
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(MINT)))
+                            .child(mono("LIVE", 11., MINT))
+                    } else {
+                        status(campaign)
                     }),
             )
-            .child(
-                column()
-                    .absolute()
-                    .bottom_0()
-                    .w_full()
-                    .h(px(50.))
-                    .bg(gradient(180., 0x030c1700, 0x030c17f5))
-                    .justify_end()
-                    .px_2()
-                    .pb_2()
-                    .child(
-                        row()
-                            .gap_2()
-                            .when(total > 0, |el| {
-                                el.child(
-                                    row()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap(px(2.))
-                                        .overflow_hidden()
-                                        .children(
-                                            campaign
-                                                .drops
-                                                .iter()
-                                                .map(|r| meter(shown_reward(r, live), 4.)),
-                                        ),
-                                )
-                                .child(
-                                    mono(
-                                        format!("{claimed}/{total}"),
-                                        10.,
-                                        if ready { GOLD } else { TEXT },
-                                    )
-                                    .flex_none(),
-                                )
-                            })
-                            .when(total == 0, |el| el.child(label("No drops", 11., MUTED))),
-                    ),
-            );
+            .when(!campaign.linked, |el| {
+                el.child(
+                    row()
+                        .absolute()
+                        .top(px(6.))
+                        .right(px(6.))
+                        .size(px(22.))
+                        .rounded_full()
+                        .justify_center()
+                        .bg(rgba(0x071422ed))
+                        .child(icon(IconName::CircleUser, 14., GOLD)),
+                )
+            });
         column()
             .id(SharedString::from(format!("poster-{id}")))
             .flex_none()
@@ -198,8 +149,37 @@ impl Glosser {
                     )
                     .child(
                         label(campaign.name.clone(), 12., MUTED)
-                            .line_height(px(16.))
+                            .line_height(px(15.))
                             .truncate(),
+                    )
+                    .child(
+                        row()
+                            .mt(px(2.))
+                            .gap_2()
+                            .when(total > 0, |el| {
+                                el.child(
+                                    row()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.))
+                                        .overflow_hidden()
+                                        .children(
+                                            campaign
+                                                .drops
+                                                .iter()
+                                                .map(|r| meter(shown_reward(r, live), 4.)),
+                                        ),
+                                )
+                                .child(
+                                    mono(
+                                        format!("{claimed}/{total}"),
+                                        11.,
+                                        if ready { GOLD } else { TEXT },
+                                    )
+                                    .flex_none(),
+                                )
+                            })
+                            .when(total == 0, |el| el.child(label("No drops", 11., MUTED))),
                     ),
             )
             .tooltip({
