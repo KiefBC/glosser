@@ -43,20 +43,47 @@ pub struct Inventory {
     excluded: std::collections::HashSet<String>,
 }
 
+fn sort_campaigns(campaigns: &mut [Campaign]) {
+    campaigns.sort_by_key(|c| match c.status.as_str() {
+        "Active" => (0, c.ends_at),
+        "Upcoming" => (1, c.starts_at),
+        _ => (2, c.ends_at),
+    });
+}
+
 impl Inventory {
+    pub fn tick(&mut self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let Some(snapshot) = &mut self.snapshot else {
+            return false;
+        };
+        let mut changed = false;
+        for c in &mut snapshot.campaigns {
+            if c.status == "Expired" {
+                continue;
+            }
+            if now >= c.ends_at {
+                c.status = "Expired".into();
+            } else if c.status == "Upcoming" && now >= c.starts_at {
+                c.status = "Active".into();
+            } else {
+                continue;
+            }
+            changed = true;
+        }
+        if changed {
+            sort_campaigns(&mut snapshot.campaigns);
+            self.reselect();
+        }
+        changed
+    }
+
     pub fn finish(&mut self, result: Result<Dashboard, &'static str>) {
         self.loading = false;
         match result {
             Err(message) => self.error = Some(message),
             Ok(mut snapshot) => {
                 self.error = None;
-                snapshot
-                    .campaigns
-                    .sort_by_key(|campaign| match campaign.status.as_str() {
-                        "Active" => 0,
-                        "Upcoming" => 1,
-                        _ => 2,
-                    });
+                sort_campaigns(&mut snapshot.campaigns);
                 self.snapshot = Some(snapshot);
                 self.reselect();
             }
@@ -138,6 +165,7 @@ mod tests {
             required: 60,
             claimed: false,
             claimable: false,
+            ..Default::default()
         }
     }
 
@@ -150,7 +178,8 @@ mod tests {
             status: status.into(),
             linked: true,
             link_url: String::new(),
-            ends_at: String::new(),
+            starts_at: chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            ends_at: chrono::DateTime::<chrono::Utc>::MAX_UTC,
             drops: vec![reward()],
         }
     }
@@ -160,6 +189,29 @@ mod tests {
             campaigns: vec![campaign("A", "Upcoming"), campaign("B", "Active")],
             updated_at: "12:15".into(),
         }
+    }
+
+    #[test]
+    fn clock_updates_filters_and_selection_without_fetching_inventory() {
+        let now = chrono::Utc::now();
+        let mut state = Inventory::default();
+        let mut data = snapshot();
+        data.campaigns[0].starts_at = now;
+        data.campaigns[1].ends_at = now;
+        data.campaigns.push(campaign("C", "Expired"));
+        state.finish(Ok(data));
+        state.change_filter(Filter::Upcoming);
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        assert!(!state.tick(now - chrono::Duration::seconds(1)));
+        assert!(state.tick(now));
+        assert!(state.selected.is_none());
+        state.change_filter(Filter::All);
+        assert_eq!(state.selected.as_deref(), Some("A"));
+        assert_eq!(state.visible().next().unwrap().status, "Active");
+        state.change_filter(Filter::Expired);
+        assert_eq!(state.visible().count(), 2);
+        assert_eq!(state.selected.as_deref(), Some("B"));
+        assert!(!state.tick(now));
     }
 
     #[test]

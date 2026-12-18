@@ -24,6 +24,7 @@ fn menu_shows_current_game_and_estimated_progress_without_multiline_names() {
             required: 180,
             claimable: false,
             claimed: false,
+            ..Default::default()
         },
     };
     let (title, detail) = progress_text(&now);

@@ -281,7 +281,8 @@ mod tests {
             status: "Active".into(),
             linked: true,
             link_url: String::new(),
-            ends_at: String::new(),
+            starts_at: chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            ends_at: chrono::DateTime::<chrono::Utc>::MAX_UTC,
             drops: vec![Reward {
                 id: "reward".into(),
                 name: "Badge".into(),
@@ -291,6 +292,7 @@ mod tests {
                 claimed: false,
                 claimable: false,
                 estimated: false,
+                ..Default::default()
             }],
         }
     }

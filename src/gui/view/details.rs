@@ -150,6 +150,7 @@ impl Glosser {
                 .child(icon(IconName::Inbox, 24., MUTED))
                 .child(label("No campaign selected", 14., MUTED));
         };
+        let now = chrono::Utc::now();
         let live = live_reward(campaign, current);
         let claimed = campaign.drops.iter().filter(|r| r.claimed).count();
         let ready = campaign
@@ -200,7 +201,7 @@ impl Glosser {
                 row()
                     .justify_between()
                     .child(mono("SELECTED CAMPAIGN", 11., AQUA))
-                    .child(status(campaign)),
+                    .child(status(campaign, campaign.countdown(now))),
             )
             .child(
                 row()
@@ -225,7 +226,10 @@ impl Glosser {
                     .gap_2()
                     .child(icon(IconName::Calendar, 14., MUTED))
                     .child(label(
-                        format!("{deadline} {}", campaign.ends_at),
+                        format!(
+                            "{deadline} {}",
+                            campaign.ends_at.format("%b %-d, %H:%M UTC")
+                        ),
                         12.,
                         MUTED,
                     )),
@@ -247,6 +251,26 @@ impl Glosser {
                         el.child(mono(format!("{claimed}/{total} claimed"), 12., AQUA))
                     }),
             )
+            .when_some(campaign.time_warning(now, live), |el, warning| {
+                el.child(
+                    column()
+                        .mt_2()
+                        .gap_1()
+                        .rounded_md()
+                        .bg(rgb(0x39242f))
+                        .p_3()
+                        .child(
+                            row()
+                                .gap_2()
+                                .child(icon(IconName::TriangleAlert, 15., PINK))
+                                .child(
+                                    label("Insufficient time", 13., PINK)
+                                        .font_weight(FontWeight::BOLD),
+                                ),
+                        )
+                        .child(label(warning, 12., TEXT)),
+                )
+            })
             .when(ready > 0, |el| {
                 el.child(
                     row()

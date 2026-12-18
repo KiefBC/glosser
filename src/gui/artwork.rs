@@ -135,7 +135,8 @@ mod tests {
             status: "Active".into(),
             linked: true,
             link_url: String::new(),
-            ends_at: String::new(),
+            starts_at: chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            ends_at: chrono::DateTime::<chrono::Utc>::MAX_UTC,
             drops: Vec::new(),
         };
         let first = game("first");

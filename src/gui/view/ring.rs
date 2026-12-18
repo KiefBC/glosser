@@ -150,6 +150,7 @@ mod tests {
                 claimed: false,
                 claimable: false,
                 estimated: false,
+                ..Default::default()
             },
         };
         let now = Instant::now();

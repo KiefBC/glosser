@@ -126,7 +126,8 @@ mod tests {
             status: status.into(),
             linked,
             link_url: String::new(),
-            ends_at: String::new(),
+            starts_at: chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            ends_at: chrono::DateTime::<chrono::Utc>::MAX_UTC,
             drops: vec![],
         };
         inventory.finish(Ok(Dashboard {

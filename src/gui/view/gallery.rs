@@ -76,8 +76,27 @@ impl Glosser {
         let total = campaign.drops.len();
         let ready = campaign.drops.iter().any(|r| !r.claimed && r.claimable);
         let live = live_reward(campaign, current(&self.miner));
+        let countdown = campaign.countdown(chrono::Utc::now());
+        let live_badge = || {
+            row()
+                .gap_1p5()
+                .child(div().size(px(6.)).rounded_full().bg(rgb(MINT)))
+                .child(mono("LIVE", 11., MINT))
+        };
         let cover = water::cover(campaign, &self.artwork, layout.height)
             .rounded(px(9.))
+            .when(live.is_some() && countdown.is_some(), |el| {
+                el.child(
+                    live_badge()
+                        .absolute()
+                        .top(px(7.))
+                        .left(px(7.))
+                        .bg(rgba(0x071422ed))
+                        .rounded_full()
+                        .px_2()
+                        .py_1(),
+                )
+            })
             .child(
                 row()
                     .absolute()
@@ -87,14 +106,13 @@ impl Glosser {
                     .rounded_full()
                     .px_2()
                     .py_1()
-                    .child(if live.is_some() {
-                        row()
-                            .gap_1p5()
-                            .child(div().size(px(6.)).rounded_full().bg(rgb(MINT)))
-                            .child(mono("LIVE", 11., MINT))
-                    } else {
-                        status(campaign)
-                    }),
+                    .child(
+                        if live.is_some() && countdown.is_none() && campaign.status == "Active" {
+                            live_badge()
+                        } else {
+                            status(campaign, countdown)
+                        },
+                    ),
             )
             .when(!campaign.linked, |el| {
                 el.child(

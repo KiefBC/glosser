@@ -1,3 +1,5 @@
+pub mod deadlines;
+
 use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
@@ -26,12 +28,17 @@ pub struct Campaign {
     pub status: String,
     pub linked: bool,
     pub link_url: String,
-    pub ends_at: String,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
     pub drops: Vec<Reward>,
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Default))]
 pub struct Reward {
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub prerequisites: Vec<String>,
     pub id: String,
     pub name: String,
     pub images: Vec<String>,
@@ -139,7 +146,8 @@ impl Dashboard {
                     status: status.to_owned(),
                     linked: campaign.linked,
                     link_url: campaign.link_url.clone(),
-                    ends_at: campaign.ends_at.format("%b %-d, %H:%M UTC").to_string(),
+                    starts_at: campaign.starts_at,
+                    ends_at: campaign.ends_at,
                     drops,
                 }
             })
@@ -208,6 +216,9 @@ impl Reward {
         };
         Self {
             id: drop.base.id.clone(),
+            starts_at: drop.base.starts_at,
+            ends_at: drop.base.ends_at,
+            prerequisites: drop.base.precondition_drops.clone(),
             name,
             images: drop
                 .base
@@ -285,6 +296,7 @@ mod tests {
             ),
             reward("watching", 30, json!({"currentMinutesWatched": 7}))
         ]);
+        active["timeBasedDrops"][2]["preconditionDrops"] = json!([{"id":"done"}]);
         let mut soon = campaign("soon", end, end + chrono::Duration::hours(2));
         soon["self"]["isAccountConnected"] = json!(false);
         soon["accountLinkURL"] =
@@ -341,7 +353,10 @@ mod tests {
             live.drops[0].images,
             ["https://static-cdn.jtvnw.net/hat.png"]
         );
-        assert_eq!(live.ends_at, end.format("%b %-d, %H:%M UTC").to_string());
+        assert_eq!(live.ends_at, end);
+        assert_eq!(live.starts_at, start);
+        assert_eq!(live.drops[1].ends_at, end);
+        assert_eq!(live.drops[1].prerequisites, ["done"]);
         let drops = &live.drops;
         assert_eq!(drops.len(), 3);
         assert_eq!(drops[0].id, "done");

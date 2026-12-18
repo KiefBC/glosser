@@ -96,18 +96,35 @@ fn mono(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
 }
 
-fn status(campaign: &Campaign) -> Div {
-    let color = match campaign.status.as_str() {
-        "Active" => MINT,
-        "Upcoming" => VIOLET,
-        _ => MUTED,
+fn status(
+    campaign: &Campaign,
+    countdown: Option<(crate::model::deadlines::Urgency, String)>,
+) -> Div {
+    use crate::model::deadlines::Urgency;
+    let (text, color) = match countdown {
+        Some((urgency, text)) => (
+            text,
+            match urgency {
+                Urgency::Day => 0xffdb70,
+                Urgency::Hours => 0xffa05c,
+                Urgency::Minutes => 0xff777e,
+            },
+        ),
+        None => (
+            campaign.status.clone(),
+            match campaign.status.as_str() {
+                "Active" => MINT,
+                "Upcoming" => VIOLET,
+                _ => MUTED,
+            },
+        ),
     };
     row()
         .flex_none()
         .gap_1p5()
         .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
         .child(
-            label(campaign.status.clone(), 11., color)
+            label(text, 11., color)
                 .font_weight(FontWeight::BOLD)
                 .line_height(px(15.)),
         )

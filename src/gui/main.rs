@@ -120,6 +120,31 @@ impl Glosser {
         Theme::change(ThemeMode::Dark, None, cx);
         this.inventory.set_exclusions(this.settings.exclude());
         this.refresh(cx);
+        cx.spawn(async move |this, cx| loop {
+            let elapsed = chrono::Utc::now().timestamp_millis().rem_euclid(60_000);
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis((60_000 - elapsed) as u64))
+                .await;
+            if this
+                .update(cx, |this, cx| {
+                    if this.inventory.snapshot.is_some() {
+                        let selected = this.inventory.selected.clone();
+                        if this.inventory.tick(chrono::Utc::now()) {
+                            if selected != this.inventory.selected {
+                                this.reveal_selection();
+                            } else {
+                                this.reveal_row();
+                            }
+                        }
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
         this
     }
 
