@@ -436,7 +436,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("Twitch Glosser · Cove".into()),
+                title: Some("Twitch Glosser".into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
