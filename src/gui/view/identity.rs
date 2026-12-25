@@ -1,35 +1,7 @@
 use super::*;
 
-// The three faces of the macOS app and menu bar icon.
 pub(super) fn mark(size: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let p = |x: f32, y: f32| bounds.origin + point(px(x * size), px(y * size));
-            for (color, points) in [
-                (
-                    0xe7deff,
-                    [p(0.50, 0.00), p(0.94, 0.24), p(0.50, 0.48), p(0.06, 0.24)],
-                ),
-                (
-                    0xb29aef,
-                    [p(0.06, 0.30), p(0.47, 0.53), p(0.47, 1.00), p(0.06, 0.77)],
-                ),
-                (
-                    0x865ae2,
-                    [p(0.53, 0.53), p(0.94, 0.30), p(0.94, 0.77), p(0.53, 1.00)],
-                ),
-            ] {
-                let mut face = PathBuilder::fill();
-                face.add_polygon(&points, true);
-                if let Ok(face) = face.build() {
-                    window.paint_path(face, rgb(color));
-                }
-            }
-        },
-    )
-    .size(px(size))
-    .flex_none()
+    img(crate::assets::LOGO).size(px(size)).flex_none()
 }
 
 fn initials(game: &str) -> String {

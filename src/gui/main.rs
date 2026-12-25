@@ -1,5 +1,6 @@
 mod account;
 mod artwork;
+mod assets;
 #[cfg(target_os = "macos")]
 mod desktop;
 mod inventory;
@@ -12,6 +13,7 @@ mod shutdown;
 mod view;
 
 use account::{Panel, Source};
+use assets::Assets;
 use gpui::{
     prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle, KeyDownEvent,
     ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -20,7 +22,6 @@ use gpui_component::{
     input::{InputEvent, InputState},
     Root, Theme, ThemeMode,
 };
-use gpui_component_assets::Assets;
 use inventory::Inventory;
 use mining::{Miner, Session};
 use monitor::{Monitor, Page};
