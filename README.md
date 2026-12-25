@@ -1,19 +1,34 @@
-# Twitch Glosser
+<h1 align="center">
+  <img src="packaging/macos/AppIcon.svg" width="112" height="112" alt="Twitch Glosser app icon"><br>
+  Twitch Glosser
+</h1>
 
-Twitch Glosser helps you earn Twitch Drops on your Mac. Choose your games and Glosser finds eligible live streams, tracks watch time and automatically claims completed rewards.
+<p align="center">Track watch time and automatically claim Twitch Drops on your Mac.</p>
 
-You need a Twitch account and a linked game with an active Drops campaign. Glosser watches **one channel at a time**. Selecting a poster lets you browse rewards without switching streams.
+<p align="center">
+  <img src="assets/twitch-glosser.png" width="900" alt="Live monitor showing the Winter rifle drop for Rust at 65% (39 of 60 minutes), with campaigns on the left and Rust rewards on the right">
+</p>
+
+Glosser finds eligible streams for your games and watches **one channel at a time**. Browse other campaigns without switching streams or losing sight of your current drop.
 
 ## Install on macOS
 
-**v0.1.0 supports Apple Silicon Macs only.** Check **Apple menu → About This Mac** for an Apple M-series chip. This build won't run on Intel Macs.
+To build the live monitor shown above, check out `main` and install Rust and the Xcode Command Line Tools. From the repository root, run the following command.
 
-Download `Twitch-Glosser-0.1.0-macOS-arm64.zip` from **Releases → v0.1.0 → Assets** on GitHub. If you already have the ZIP, you can install it directly.
+```sh
+make macos-app
+```
+
+Open `target/release/Twitch Glosser.app` or drag it into **Applications**.
 
 <details>
-<summary>Optional · Check the ZIP before opening it</summary>
+<summary>Install the v0.1.0 ZIP (earlier interface, Apple Silicon only)</summary>
 
-Download the matching `.zip.sha256` file from the same release. With both files in Downloads, run this in Terminal before unzipping the app.
+Check **Apple menu → About This Mac** for an Apple M-series chip. This build won't run on Intel Macs.
+
+Download `Twitch-Glosser-0.1.0-macOS-arm64.zip` from **Releases → v0.1.0 → Assets** on GitHub.
+
+To verify the download, save the matching `.zip.sha256` file from the same release. With both files in Downloads, run this in Terminal before unzipping the app.
 
 ```sh
 cd ~/Downloads && shasum -a 256 -c Twitch-Glosser-0.1.0-macOS-arm64.zip.sha256
@@ -21,11 +36,11 @@ cd ~/Downloads && shasum -a 256 -c Twitch-Glosser-0.1.0-macOS-arm64.zip.sha256
 
 Look for `OK`. If the checksum fails, discard the ZIP and download it again.
 
-</details>
-
 1. Double-click the ZIP in Finder to extract it.
 2. Drag **Twitch Glosser.app** into **Applications**.
 3. Open **Twitch Glosser** from Applications.
+
+</details>
 
 ### If macOS blocks the first launch
 
@@ -43,13 +58,21 @@ If macOS reports malware or says the app is damaged, stop and check the download
 
 ## Start your first drop
 
-1. Open **Campaigns → Linked** and look for an active campaign. If you need to link a game, switch to **All**, select its poster and click **Link account** in the right panel. Finish linking in your browser, then press **⌘R** in Glosser to refresh.
-2. Open **Settings → Priorities** and choose how to start.
-   - **Pick a game** — Keep the default **Priority only** mode and click **+ Add** beside your game.
-   - **Let Glosser choose** — Select **Ending soonest** and leave **Ranked games** empty.
-3. Click **Save & apply**, then **Start mining** at the bottom of the window.
+1. Open **Campaigns → Linked** and look for an active campaign. To link a game, switch to **All**, select its row and click **Link account** in the right panel. Finish linking in your browser, then press **⌘R** to refresh your inventory.
+2. Click **Mode** in the status bar to open **Settings → Priorities**.
+   - To pick a game, keep **Priority only** and click **+ Add** beside a linked game.
+   - To let Glosser choose, select **Ending soonest** and leave **Ranked games** empty.
+3. Click **Save & apply**, then **Start mining** at the top right of the live monitor.
 
-Once Glosser finds a stream, the **LIVE** panel shows the channel, game, current reward and progress ring. Click the game name there to return to the campaign. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
+## Use the live monitor
+
+Once Glosser finds a stream, the top of the window shows the channel, game, current drop, watch time and campaign deadline. Click the game name under the channel to return to the active campaign.
+
+- **Campaigns** — Press **⌘F** to search by game or drop. Use **↑** and **↓** to browse rows and inspect rewards on the right without switching streams.
+- **Channels** — See which streams are online and have Drops enabled. Click **Switch** beside an eligible channel to watch it.
+- **Activity** — Review stream changes, reward claims and connection errors. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
+
+The status bar shows whether Glosser is connected to Twitch, how many channels are online and when your inventory last updated. Click **Mode** to edit priorities or **Inventory** to refresh.
 
 ### Choose what to mine next
 
@@ -63,7 +86,7 @@ Ranked games take precedence in every mode. Use **Up** and **Down** to put your 
 
 ## Keep mining in the background
 
-Keep your Mac awake and online. Use **Hide dashboard** in the sidebar, then **Show dashboard** from the Glosser menu bar icon to bring it back.
+Keep your Mac awake and online. Click **Hide dashboard** (the crossed-out eye beside **Settings**). To bring it back, click the Glosser icon in the macOS menu bar and choose **Show dashboard**. The drop in the icon is hollow when idle and filled while mining.
 
 Closing the window stops mining by default. To change this, enable **Settings → General → Keep mining when the window closes** and click **Save & apply**.
 
@@ -71,7 +94,7 @@ Click **Stop mining** to end the session. Pressing **⌘Q** always stops mining 
 
 ## Troubleshooting
 
-- **Start mining is disabled.** Wait for inventory to load. With **Priority only**, add at least one linked game and save your settings.
+- **Start mining is disabled.** Check the message under **Mining stopped**. Once inventory loads, make sure you have a linked game and add it to **Ranked games** if you use **Priority only**.
 - **No stream yet.** Check **Channels** for eligible live streams and **Activity** for connection or inventory errors. Use **Switch** to try another eligible channel.
 - **A campaign is missing.** Clear the search, select **All**, enable **Show completed** and check **Settings → Exclusions**.
 
