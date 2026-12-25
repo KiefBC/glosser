@@ -1,5 +1,37 @@
 use super::*;
 use crate::priorities::Section;
+use gpui::{ease_in_out, Animation, AnimationExt, Rgba};
+use std::time::Duration;
+
+fn tab_content(title: &'static str, symbol: IconName, selected: bool) -> impl IntoElement {
+    let tint = if selected { TEXT } else { MUTED };
+    let content = row()
+        .h(px(32.))
+        .px_3()
+        .gap_2()
+        .rounded(px(6.))
+        .child(icon(symbol, 15., tint))
+        .child(label(title, 13., tint).font_weight(FontWeight::SEMIBOLD));
+
+    if selected {
+        content
+            .with_animation(
+                "tab-selection",
+                Animation::new(Duration::from_millis(140)).with_easing(ease_in_out),
+                |tab, progress| {
+                    tab.bg(rgb(SESSION).blend(Rgba {
+                        a: progress,
+                        ..rgb(SURFACE)
+                    }))
+                },
+            )
+            .into_any_element()
+    } else {
+        content
+            .group_hover(title, |tab| tab.bg(rgb(SESSION)))
+            .into_any_element()
+    }
+}
 
 fn tool(
     id: &'static str,
@@ -73,30 +105,13 @@ impl Glosser {
                         (Page::Activity, "Activity", IconName::SquareTerminal),
                     ]
                     .map(|(page, title, symbol)| {
-                        let selected = self.monitor.page == page;
-                        let tint = if selected { TEXT } else { MUTED };
                         row()
                             .id(title)
-                            .relative()
+                            .group(title)
                             .flex_none()
                             .h_full()
-                            .px_3()
-                            .gap_2()
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(PANEL)))
-                            .child(icon(symbol, 15., if selected { ACCENT } else { MUTED }))
-                            .child(label(title, 13., tint).font_weight(FontWeight::SEMIBOLD))
-                            .when(selected, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .bottom_0()
-                                        .left_0()
-                                        .w_full()
-                                        .h(px(2.))
-                                        .bg(rgb(ACCENT)),
-                                )
-                            })
+                            .child(tab_content(title, symbol, self.monitor.page == page))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.navigate(page, window, cx);
                             }))
