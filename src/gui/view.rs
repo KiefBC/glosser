@@ -1,19 +1,17 @@
 mod account;
+mod campaigns;
 mod details;
 mod editor;
-mod gallery;
+mod identity;
 mod monitor;
-mod player;
-mod rail;
-mod ring;
-mod water;
+mod motion;
+mod navigation;
+mod session;
 
-pub(crate) use ring::Motion;
-use water::{glass, gradient};
+pub(crate) use campaigns::neighbor;
+pub(crate) use motion::Motion;
 
 use crate::monitor::Page;
-pub(crate) use gallery::neighbor;
-
 use crate::{
     artwork::Artwork,
     inventory::{progress, Filter},
@@ -22,27 +20,33 @@ use crate::{
     Glosser,
 };
 use gpui::{
-    canvas, div, img, point, prelude::*, px, relative, rgb, rgba, Animation, AnimationExt, Context,
-    Div, FontWeight, ObjectFit, PathBuilder, SharedString, StyledImage, Window,
+    canvas, div, img, point, prelude::*, px, relative, rgb, Context, Div, FontWeight, ObjectFit,
+    PathBuilder, SharedString, StyledImage, Window,
 };
 use gpui_component::{
     input::Input, scroll::ScrollableElement, spinner::Spinner, tooltip::Tooltip, Icon, IconName,
     Sizable,
 };
 
-const INK: u32 = 0x07131f;
-const RAIL: u32 = 0x0b1c2b;
-const SURFACE: u32 = 0x1b3447;
-const LINE: u32 = 0x305064;
-const TEXT: u32 = 0xf1faff;
-const MUTED: u32 = 0xa8c1d2;
-const AQUA: u32 = 0x72e8ff;
-const HOVER: u32 = 0xb2f7ff;
-const SELECTED: u32 = 0x134053;
-const VIOLET: u32 = 0xc0b8ff;
-const PINK: u32 = 0xff9fba;
-const MINT: u32 = 0x62f3bf;
-const GOLD: u32 = 0xffce88;
+const INK: u32 = 0x101115;
+const PANEL: u32 = 0x16171c;
+const SESSION: u32 = 0x1d1e25;
+const SURFACE: u32 = 0x282930;
+const LINE: u32 = 0x33353f;
+const TRACK: u32 = 0x494b58;
+const TEXT: u32 = 0xf2f2f5;
+const MUTED: u32 = 0xb0b2bf;
+const ACCENT: u32 = 0xc7b4ff;
+const HOVER: u32 = 0xdbcfff;
+const SELECTED: u32 = 0x322e43;
+const RED: u32 = 0xff9e9e;
+const MINT: u32 = 0x79dfb8;
+const GOLD: u32 = 0xf3c27f;
+const WARNING_BG: u32 = 0x362c22;
+const ERROR_BG: u32 = 0x37252a;
+const GUTTER: f32 = 20.;
+const HEADER_HEIGHT: f32 = 48.;
+const HEALTH_HEIGHT: f32 = 36.;
 
 fn current(miner: &Miner) -> Option<&NowMining> {
     match miner {
@@ -82,7 +86,7 @@ fn icon(name: IconName, size: f32, color: u32) -> Icon {
 
 fn display(text: impl Into<SharedString>, size: f32) -> Div {
     label(text, size, TEXT)
-        .font_weight(FontWeight::EXTRA_BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .line_height(px(size * 1.16))
 }
 
@@ -105,29 +109,24 @@ fn status(
         Some((urgency, text)) => (
             text,
             match urgency {
-                Urgency::Day => 0xffdb70,
-                Urgency::Hours => 0xffa05c,
-                Urgency::Minutes => 0xff777e,
+                Urgency::Day => GOLD,
+                Urgency::Hours => 0xffac80,
+                Urgency::Minutes => RED,
             },
         ),
         None => (
             campaign.status.clone(),
-            match campaign.status.as_str() {
-                "Active" => MINT,
-                "Upcoming" => VIOLET,
-                _ => MUTED,
+            if campaign.status == "Upcoming" {
+                ACCENT
+            } else {
+                MUTED
             },
         ),
     };
-    row()
+    label(text, 12., color)
         .flex_none()
-        .gap_1p5()
-        .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
-        .child(
-            label(text, 11., color)
-                .font_weight(FontWeight::BOLD)
-                .line_height(px(15.)),
-        )
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(px(15.))
 }
 
 fn reward_state(drop: &Reward) -> String {
@@ -149,16 +148,16 @@ fn reward_color(drop: &Reward) -> u32 {
     } else if drop.claimable {
         GOLD
     } else {
-        AQUA
+        ACCENT
     }
 }
 
-fn meter(drop: &Reward, height: f32) -> Div {
+fn meter(drop: &Reward) -> Div {
     div()
         .flex_1()
-        .h(px(height))
-        .bg(rgb(0x365165))
-        .rounded_full()
+        .h(px(4.))
+        .bg(rgb(TRACK))
+        .rounded(px(2.))
         .overflow_hidden()
         .child(
             div()
@@ -173,7 +172,7 @@ fn thumbnail(path: &std::path::Path, width: f32, height: f32) -> Div {
         .flex_none()
         .w(px(width))
         .h(px(height))
-        .rounded_md()
+        .rounded(px(4.))
         .overflow_hidden()
         .bg(rgb(SURFACE))
         .child(
@@ -184,7 +183,7 @@ fn thumbnail(path: &std::path::Path, width: f32, height: f32) -> Div {
                     row()
                         .size_full()
                         .justify_center()
-                        .child(icon(IconName::Star, 16., MUTED))
+                        .child(icon(IconName::Inbox, 16., MUTED))
                         .into_any_element()
                 }),
         )
@@ -231,24 +230,33 @@ impl Glosser {
             .items_center()
             .justify_center()
             .gap_2()
-            .p_5()
+            .px_5()
+            .child(icon(symbol, 23., MUTED))
             .child(
-                row()
-                    .size(px(68.))
-                    .rounded(px(18.))
-                    .justify_center()
-                    .bg(rgb(SURFACE))
-                    .child(icon(symbol, 30., VIOLET)),
-            )
-            .child(
-                label(heading, 20., TEXT)
+                label(heading, 17., TEXT)
                     .font_weight(FontWeight::SEMIBOLD)
                     .mt_2(),
             )
-            .child(label(hint, 14., MUTED).text_center())
+            .child(label(hint, 13., MUTED).text_center().max_w(px(400.)))
+            .when(
+                !filtered
+                    && self.inventory.error.is_some()
+                    && !self.inventory.loading
+                    && !matches!(self.miner, Miner::Stopping),
+                |el| {
+                    el.child(
+                        label("Retry refresh", 13., ACCENT)
+                            .id("retry-inventory")
+                            .mt_2()
+                            .cursor_pointer()
+                            .hover(|el| el.underline())
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    )
+                },
+            )
             .when(filtered, |el| {
                 el.child(
-                    label("Clear filters", 14., AQUA)
+                    label("Clear filters", 13., ACCENT)
                         .id("clear-filters")
                         .mt_3()
                         .cursor_pointer()
@@ -269,11 +277,7 @@ impl Glosser {
 impl Render for Glosser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let layout = gallery::Layout::new(viewport.width.into(), viewport.height.into());
-        if self.gallery_columns != layout.columns {
-            self.gallery_columns = layout.columns;
-            self.reveal_row();
-        }
+        let layout = campaigns::Layout::new(viewport.width.into(), viewport.height.into());
         let signed_in = self.panel.is_none() && self.source != crate::Source::SignedOut;
         let library = signed_in && self.editor.is_none() && self.monitor.page == Page::Campaigns;
         let visible: Vec<_> = if library {
@@ -288,27 +292,55 @@ impl Render for Glosser {
         let live = current(&self.miner).filter(|_| signed_in);
         let fraction = self.gauge.frame(live, window);
         let current_art = live.and_then(|s| s.reward.images.first());
-        let preload = layout.preload(&self.list_scroll, viewport.height.into(), visible.len());
+        let preload = layout.preload(&self.list_scroll, visible.len());
         self.artwork.show(selected, &visible[preload], current_art);
         let has_data = self
             .inventory
             .snapshot
             .as_ref()
             .is_some_and(|s| !s.campaigns.is_empty());
-        let content = column()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+        let page = if let Some(editor) = &self.editor {
+            self.settings_editor(editor, cx)
+        } else if !signed_in {
+            self.account_view(cx)
+        } else if self.monitor.page == Page::Channels {
+            self.channel_list(cx)
+        } else if self.monitor.page == Page::Activity {
+            self.activity(cx)
+        } else if has_data {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .child(self.campaigns(&visible, cx))
+                .child(self.details(selected, live, layout.detail))
+        } else {
+            self.empty(false, cx)
+        };
+
+        column()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(INK))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .child(self.navigation(signed_in, cx))
+            .when(signed_in, |el| {
+                el.child(self.session(live, fraction, layout, cx))
+                    .child(self.health(cx))
+            })
             .when(
-                self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
+                signed_in && self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
                 |el| {
                     el.child(
                         row()
                             .flex_none()
-                            .px_5()
+                            .px(px(GUTTER))
                             .py_2()
                             .gap_2()
-                            .bg(rgb(0x3b2c26))
+                            .bg(rgb(WARNING_BG))
                             .child(icon(IconName::TriangleAlert, 16., GOLD))
                             .child(label(
                                 "Refresh failed. Showing the previous inventory.",
@@ -318,36 +350,7 @@ impl Render for Glosser {
                     )
                 },
             )
-            .child(if let Some(editor) = &self.editor {
-                self.settings_editor(editor, cx)
-            } else if self.panel.is_some() || self.source == crate::Source::SignedOut {
-                self.account_view(cx)
-            } else if self.monitor.page == Page::Channels {
-                self.channel_list(cx)
-            } else if self.monitor.page == Page::Activity {
-                self.activity(cx)
-            } else if has_data {
-                self.gallery(&visible, layout, cx)
-            } else {
-                self.empty(false, cx)
-            })
-            .when(signed_in, |el| el.child(self.player(live, fraction, cx)));
-        div()
-            .relative()
-            .flex()
-            .size_full()
-            .overflow_hidden()
-            .bg(gradient(145., 0x12394aff, 0x07121fff))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .child(water::swell())
-            .child(self.rail(signed_in, cx))
-            .child(content)
-            .when(library, |el| {
-                el.child(self.details(selected, live, layout.detail))
-            })
+            .child(page)
     }
 }
 
@@ -355,7 +358,7 @@ impl Render for Glosser {
 mod palette_tests {
     use super::*;
     #[test]
-    fn cove_text_stands_out_on_each_surface() {
+    fn text_stands_out_on_each_surface() {
         let luminance = |color| {
             let c = rgb(color);
             let linear = |x: f32| {
@@ -367,8 +370,8 @@ mod palette_tests {
             };
             linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
         };
-        for background in [INK, RAIL, SURFACE, SELECTED] {
-            for foreground in [TEXT, MUTED, AQUA, GOLD, MINT, VIOLET, PINK] {
+        for background in [INK, PANEL, SESSION, SURFACE, SELECTED] {
+            for foreground in [TEXT, MUTED, ACCENT, GOLD, MINT, RED] {
                 assert!((luminance(foreground) + 0.05) / (luminance(background) + 0.05) >= 4.5);
             }
         }

@@ -45,7 +45,6 @@ struct Glosser {
     search: Entity<InputState>,
     focus: FocusHandle,
     gauge: view::Motion,
-    gallery_columns: usize,
     list_scroll: gpui::UniformListScrollHandle,
     monitor_scroll: ScrollHandle,
     channel_scroll: gpui::UniformListScrollHandle,
@@ -109,7 +108,6 @@ impl Glosser {
             search,
             focus,
             gauge: Default::default(),
-            gallery_columns: 1,
             list_scroll: gpui::UniformListScrollHandle::new(),
             monitor_scroll: ScrollHandle::new(),
             channel_scroll: gpui::UniformListScrollHandle::new(),
@@ -354,10 +352,8 @@ impl Glosser {
             .inventory
             .visible()
             .position(|c| self.inventory.is_selected(c));
-        self.list_scroll.scroll_to_item(
-            index.unwrap_or_default() / self.gallery_columns,
-            gpui::ScrollStrategy::Center,
-        );
+        self.list_scroll
+            .scroll_to_item(index.unwrap_or_default(), gpui::ScrollStrategy::Center);
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,12 +401,7 @@ impl Glosser {
                 else {
                     return;
                 };
-                let next = view::neighbor(
-                    index,
-                    self.gallery_columns,
-                    self.inventory.visible().count(),
-                    &key.key,
-                );
+                let next = view::neighbor(index, self.inventory.visible().count(), &key.key);
                 let id = self.inventory.visible().nth(next).map(|c| c.id.clone());
                 if let Some(id) = id {
                     self.inventory.selected = Some(id);

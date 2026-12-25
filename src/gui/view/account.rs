@@ -14,7 +14,7 @@ fn button(
         .px_4()
         .py_2()
         .cursor_pointer()
-        .bg(rgb(if primary { AQUA } else { SURFACE }))
+        .bg(rgb(if primary { ACCENT } else { SURFACE }))
         .hover(move |el| el.bg(rgb(if primary { HOVER } else { LINE })))
         .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
 }
@@ -30,20 +30,26 @@ impl Glosser {
         };
         let content = column()
             .gap_3()
-            .flex_1()
-            .min_w_0()
-            .justify_center()
-            .p(px(26.));
+            .flex_none()
+            .w(px(532.))
+            .p(px(30.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(LINE))
+            .rounded(px(10.));
         let card = match &self.panel {
             None => content
-                .child(mono("TWITCH DROPS", 12., VIOLET))
-                .child(display("Sign in to Twitch", 28.))
-                .child(label("Sign in with your default browser, then paste the return URL here to connect your account.", 14., MUTED))
-                .child(row().mt_2().child(button("Sign in with Twitch", true, cx, Self::account_action))),
+                .child(identity::mark(36.))
+                .child(display("Connect your Twitch account", 24.))
+                .child(label("Sign in through your default browser to load your Drops inventory. Then paste the return URL here to finish connecting.", 14., MUTED))
+                .child(row().mt_2().gap_3()
+                    .child(button("Sign in with Twitch", true, cx, Self::account_action))
+                    .child(label("or press Enter", 12., MUTED))),
             Some(Panel::Login { input, error, .. }) => content
-                .child(display("Finish signing in", 24.))
+                .child(display("Finish signing in", 22.))
                 .child(label("After signing in, copy the entire URL from your browser’s address bar when Twitch returns you to its home page. Paste it below within five minutes.", 14., TEXT))
-                .child(label("The URL contains your access token. Paste it only here and clear your clipboard afterward.", 13., GOLD))
+                .child(label("The URL contains your access token. Paste it only here and clear your clipboard afterward.", 13., GOLD)
+                    .p_3().bg(rgb(WARNING_BG)).rounded(px(5.)))
                 .child(Input::new(input).bg(rgb(INK)))
                 .when_some(*error, |el,msg| el.child(label(msg, 13., GOLD)))
                 .child(row().gap_2()
@@ -67,7 +73,7 @@ impl Glosser {
                 .child(row().justify_end().gap_2().child(cancel())
                     .child(button(if self.worker.is_some() { "Stop mining & sign out" } else { "Sign out" }, true, cx, Self::sign_out))),
             Some(Panel::Verifying | Panel::SigningOut) => content.child(row().gap_2()
-                .child(Spinner::new().small().color(rgb(AQUA).into()))
+                .child(Spinner::new().small().color(rgb(ACCENT).into()))
                 .child(label(if matches!(self.panel, Some(Panel::SigningOut)) { "Stopping mining and signing out…" } else { "Verifying your Twitch session…" }, 14., TEXT))),
         };
         column()
@@ -75,28 +81,6 @@ impl Glosser {
             .min_h_0()
             .items_center()
             .justify_center()
-            .child(
-                glass(div().flex())
-                    .flex_none()
-                    .w(px(710.))
-                    .min_h(px(248.))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(184.))
-                            .flex_none()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .size_full()
-                                    .child(water::landscape("Cove")),
-                            ),
-                    )
-                    .child(card),
-            )
+            .child(card)
     }
 }

@@ -9,14 +9,14 @@ fn action(
     cx: &Context<Glosser>,
     edit: impl Fn(&mut Settings) + 'static,
 ) -> impl IntoElement {
-    label(text, 13., if selected { INK } else { AQUA })
+    label(text, 13., if selected { INK } else { ACCENT })
         .id(SharedString::from(id))
         .font_weight(FontWeight::SEMIBOLD)
         .flex_none()
         .rounded_md()
         .px_3()
         .py_1()
-        .bg(rgb(if selected { AQUA } else { SURFACE }))
+        .bg(rgb(if selected { ACCENT } else { SURFACE }))
         .cursor_pointer()
         .hover(move |el| el.bg(rgb(if selected { HOVER } else { LINE })))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -37,7 +37,7 @@ fn game_row(game: &str, rank: Option<usize>, ranked: &[&str], cx: &Context<Gloss
         .border_b_1()
         .border_color(rgb(LINE));
     if let Some(index) = rank {
-        line = line.child(mono(format!("{:02}", index + 1), 13., VIOLET).w(px(30.)));
+        line = line.child(mono(format!("{:02}", index + 1), 13., ACCENT).w(px(30.)));
     }
     line = line.child(label(name.clone(), 14., TEXT).flex_1().truncate());
     if let Some(index) = rank {
@@ -73,12 +73,7 @@ fn game_row(game: &str, rank: Option<usize>, ranked: &[&str], cx: &Context<Gloss
 }
 
 fn heading(title: impl Into<SharedString>) -> Div {
-    row()
-        .flex_none()
-        .gap_2()
-        .mt_2()
-        .child(div().w(px(4.)).h(px(16.)).rounded_full().bg(rgb(VIOLET)))
-        .child(display(title, 17.))
+    row().flex_none().mt_2().child(display(title, 16.))
 }
 
 fn toggle(
@@ -143,7 +138,7 @@ impl Glosser {
                 row()
                     .gap_3()
                     .child(
-                        label("Send test notification", 13., AQUA)
+                        label("Send test notification", 13., ACCENT)
                             .id("test-notification")
                             .flex_none()
                             .cursor_pointer()
@@ -190,7 +185,7 @@ impl Glosser {
         column().gap_2().flex_none()
             .child(label("Excluded games stay out of the inventory and mining queue. Restoring a game keeps its priority.",13.,MUTED))
             .child(row().gap_2().child(div().flex_1().child(Input::new(&self.exclusion).cleanable(true).bg(rgb(INK))))
-                .child(label("Exclude game",13.,AQUA).id("exclude-by-name").rounded_md().px_3().py_1().cursor_pointer().bg(rgb(SURFACE)).hover(|el|el.bg(rgb(LINE)))
+                .child(label("Exclude game",13.,ACCENT).id("exclude-by-name").rounded_md().px_3().py_1().cursor_pointer().bg(rgb(SURFACE)).hover(|el|el.bg(rgb(LINE)))
                     .on_click(cx.listener(|this,_,window,cx| {
                         let name = this.exclusion.read(cx).value().trim().to_owned();
                         if let Some(editor) = &mut this.editor {
@@ -271,52 +266,53 @@ impl Glosser {
         let error = editor
             .error
             .or_else(|| priorities::validate(draft, &self.inventory).err());
-        column()
+        let sidebar = column()
+            .flex_none()
+            .w(px(168.))
+            .gap_1()
+            .px_3()
+            .py_4()
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(display("Settings", 19.).px_2().pb_2())
+            .children(
+                [
+                    (Section::General, "General"),
+                    (Section::Priorities, "Priorities"),
+                    (Section::Exclusions, "Exclusions"),
+                ]
+                .map(|(section, title)| {
+                    let selected = editor.section == section;
+                    label(title, 13., if selected { ACCENT } else { MUTED })
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .id(title)
+                        .rounded(px(5.))
+                        .px_2()
+                        .py_2()
+                        .when(selected, |el| el.bg(rgb(SELECTED)))
+                        .cursor_pointer()
+                        .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_settings(section, window, cx)
+                        }))
+                }),
+            );
+        let form = column()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .px_5()
-            .py_3()
-            .gap_2()
-            .child(
-                row()
-                    .flex_none()
-                    .gap_2()
-                    .child(display("Settings", 26.).flex_1())
-                    .children(
-                        [
-                            (Section::General, "General"),
-                            (Section::Priorities, "Priorities"),
-                            (Section::Exclusions, "Exclusions"),
-                        ]
-                        .map(|(section, title)| {
-                            let selected = editor.section == section;
-                            label(title, 13., if selected { AQUA } else { MUTED })
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .id(title)
-                                .rounded_md()
-                                .px_3()
-                                .py_1()
-                                .when(selected, |el| el.bg(rgb(SELECTED)))
-                                .cursor_pointer()
-                                .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_settings(section, window, cx)
-                                }))
-                        }),
-                    ),
-            )
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .child(
-                        glass(column())
+                        column()
                             .id("settings-list")
                             .size_full()
-                            .px_4()
-                            .pt_2()
-                            .pb_4()
+                            .px(px(GUTTER))
+                            .py_4()
                             .track_scroll(&self.priority_scroll)
                             .overflow_y_scroll()
                             .child(match editor.section {
@@ -331,17 +327,17 @@ impl Glosser {
                 row()
                     .flex_none()
                     .gap_3()
-                    .pt_2()
+                    .px(px(GUTTER))
+                    .py_2()
                     .border_t_1()
                     .border_color(rgb(LINE))
                     .child(
                         label(
                             error.unwrap_or("Changes apply to this session and future runs."),
-                            13.,
+                            12.,
                             if error.is_some() { GOLD } else { MUTED },
                         )
-                        .flex_1()
-                        .truncate(),
+                        .flex_1(),
                     )
                     .child(
                         label("Cancel", 13., MUTED)
@@ -362,11 +358,12 @@ impl Glosser {
                             .px_4()
                             .py_2()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(AQUA))
+                            .bg(rgb(ACCENT))
                             .cursor_pointer()
                             .hover(|el| el.bg(rgb(HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                     ),
-            )
+            );
+        div().flex().flex_1().min_h_0().child(sidebar).child(form)
     }
 }

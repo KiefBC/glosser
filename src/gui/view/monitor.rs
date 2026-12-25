@@ -31,10 +31,10 @@ impl Glosser {
         column()
             .flex_1()
             .min_h_0()
-            .px_6()
+            .px(px(GUTTER))
             .pt_4()
             .gap_3()
-            .child(display("Mining channels", 26.))
+            .child(display("Channels", 19.))
             .when(channels.is_empty(), |el| {
                 el.child(
                     column()
@@ -61,7 +61,10 @@ impl Glosser {
             .when(!channels.is_empty(), |el| {
                 el.child(
                     channel_line("Channel", "Game", "Status", "Drops", "Viewers", MUTED)
-                        .child(label("Selection", 12., MUTED).w(px(92.))),
+                        .h(px(32.))
+                        .flex_none()
+                        .bg(rgb(PANEL))
+                        .child(label("Selection", 12., MUTED).w(px(92.)).text_center()),
                 )
                 .child(
                     div()
@@ -121,7 +124,7 @@ impl Glosser {
         .flex_none()
         .when(channel.watching, |el| el.bg(rgb(SELECTED)))
         .child(if eligible {
-            label("Switch", 13., AQUA)
+            label("Switch", 13., ACCENT)
                 .font_weight(FontWeight::SEMIBOLD)
                 .id(SharedString::from(format!("switch-{id}")))
                 .w(px(92.))
@@ -158,68 +161,27 @@ impl Glosser {
                 color,
             )
             .w(px(92.))
+            .text_center()
             .into_any_element()
         })
     }
 
     pub(super) fn activity(&self, cx: &Context<Self>) -> Div {
-        let connection = match &self.miner {
-            Miner::Active {
-                connected: true, ..
-            } => "Connected",
-            Miner::Active { .. } => "Offline",
-            _ => "Inactive",
-        };
-        let updated = self
-            .inventory
-            .snapshot
-            .as_ref()
-            .map_or("—", |s| s.updated_at.as_str());
-        let channels = &self.monitor.channels;
-        let online = channels.iter().filter(|r| r.viewers.is_some()).count();
         column()
             .flex_1()
             .min_h_0()
-            .px_6()
+            .px(px(GUTTER))
             .pt_4()
             .gap_3()
             .child(
-                row().gap_3().children(
-                    [
-                        ("WebSocket", connection.to_owned(), IconName::Globe),
-                        (
-                            "Online channels",
-                            format!("{online} of {}", channels.len()),
-                            IconName::GalleryVerticalEnd,
-                        ),
-                        ("Last inventory update", updated.to_owned(), IconName::Redo),
-                    ]
-                    .map(|(name, value, symbol)| {
-                        column()
-                            .flex_1()
-                            .px_4()
-                            .py_2()
-                            .gap_1()
-                            .rounded_md()
-                            .bg(rgb(RAIL))
-                            .child(
-                                row().gap_2().child(icon(symbol, 14., VIOLET)).child(
-                                    label(name, 12., MUTED).font_weight(FontWeight::SEMIBOLD),
-                                ),
-                            )
-                            .child(mono(value, 16., AQUA))
-                    }),
-                ),
-            )
-            .child(
                 row()
                     .gap_3()
-                    .child(display("Activity", 24.))
-                    .child(label("Newest first · UTC · Last 200 events", 12., MUTED))
+                    .child(display("Activity", 19.))
+                    .child(label("Newest first · Last 200 events", 12., MUTED))
                     .child(div().flex_1())
                     .when(!self.monitor.entries.is_empty(), |el| {
                         el.child(
-                            label("Clear log", 13., AQUA)
+                            label("Clear log", 13., ACCENT)
                                 .id("clear-activity")
                                 .cursor_pointer()
                                 .hover(|el| el.underline())
@@ -231,8 +193,18 @@ impl Glosser {
                         )
                     }),
             )
+            .child(
+                row()
+                    .h(px(32.))
+                    .flex_none()
+                    .gap_3()
+                    .px_3()
+                    .bg(rgb(PANEL))
+                    .child(label("Time (UTC)", 12., MUTED).w(px(74.)))
+                    .child(label("Event", 12., MUTED)),
+            )
             .when(self.monitor.entries.is_empty(), |el| {
-                el.child(label("No activity yet.", 13., MUTED))
+                el.child(label("No activity yet.", 13., MUTED).px_3())
             })
             .child(self.monitor_list(
                 "activity-rows",
@@ -242,8 +214,9 @@ impl Glosser {
                         .border_b_1()
                         .border_color(rgb(LINE))
                         .py_2()
+                        .px_3()
                         .gap_3()
-                        .child(mono(entry.time.clone(), 12., VIOLET).w(px(70.)))
+                        .child(mono(entry.time.clone(), 12., MUTED).w(px(74.)))
                         .child(label(entry.message.clone(), 13., TEXT).flex_1().min_w_0())
                 }),
             ))
@@ -262,7 +235,6 @@ fn channel_line(
         .w_full()
         .gap_3()
         .px_3()
-        .pb_1()
         .border_b_1()
         .border_color(rgb(LINE))
         .child(
