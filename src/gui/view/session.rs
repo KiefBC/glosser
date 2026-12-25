@@ -377,7 +377,7 @@ impl Glosser {
                     .gap_2()
                     .cursor_pointer()
                     .child(icon(IconName::SortAscending, 15., ACCENT))
-                    .child(readout("Priority", mode, ACCENT))
+                    .child(readout("Mode", mode, ACCENT))
                     .hover(|el| el.underline())
                     .tooltip(|window, cx| Tooltip::new("Edit priorities").build(window, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
