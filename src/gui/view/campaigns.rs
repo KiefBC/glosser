@@ -83,7 +83,6 @@ impl Glosser {
         };
         row()
             .id(SharedString::from(format!("campaign-{id}")))
-            .relative()
             .w_full()
             .h(px(ROW_HEIGHT))
             .px(px(GUTTER))
@@ -91,17 +90,7 @@ impl Glosser {
             .border_b_1()
             .border_color(rgb(LINE))
             .cursor_pointer()
-            .when(selected, |el| {
-                el.bg(rgb(SELECTED)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .h_full()
-                        .w(px(3.))
-                        .bg(rgb(ACCENT)),
-                )
-            })
+            .when(selected, |el| el.bg(rgb(SELECTED)))
             .when(!selected, |el| el.hover(|el| el.bg(rgb(SESSION))))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window);
