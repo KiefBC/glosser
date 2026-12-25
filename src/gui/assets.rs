@@ -3,7 +3,7 @@ use gpui_component_assets::Assets as ComponentAssets;
 use std::borrow::Cow;
 
 pub const LOGO: &str = "logos/glosser.svg";
-const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logos/monogram.svg");
+pub const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logos/stream.svg");
 
 pub struct Assets;
 

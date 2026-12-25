@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 32 32">
+  <title>Twitch Glosser — Idle</title>
+  <path d="M0 19C0 11 7 5 24 1C19 10 3 6 5.5 25C2 24 0 22 0 19Z
+           M32 13C32 21 25 27 8 31C13 22 29 26 26.5 7C30 8 32 10 32 13Z"/>
+  <path fill-rule="evenodd" d="M21.2 9L21 16.64A5.4 5.4 0 1 1 13.93 11.36Z
+                              M18.5 12.62L18.4 16.64A2.8 2.8 0 1 1 14.73 13.83Z"/>
+</svg>

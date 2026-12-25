@@ -1,24 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Twitch Glosser — Slipstream</title>
   <defs>
-    <linearGradient id="shell" x2="0" y2="1">
-      <stop stop-color="#403558"/>
-      <stop offset="1" stop-color="#16131f"/>
+    <linearGradient id="shell" x1="0.3" y1="0" x2="0.7" y2="1">
+      <stop stop-color="#243437"/>
+      <stop offset="0.54" stop-color="#161C21"/>
+      <stop offset="1" stop-color="#0E1116"/>
     </linearGradient>
-    <linearGradient id="left" x2="1" y2="1">
-      <stop stop-color="#d2b6ff"/>
-      <stop offset="1" stop-color="#9a65ed"/>
-    </linearGradient>
-    <linearGradient id="right" x2="0" y2="1">
-      <stop stop-color="#a56aff"/>
-      <stop offset="1" stop-color="#6932d4"/>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#586A6B"/>
+      <stop offset="0.46" stop-color="#2C383D"/>
+      <stop offset="1" stop-color="#161B20"/>
     </linearGradient>
   </defs>
-  <rect x="100" y="110" width="824" height="824" rx="184" fill="#0d0919" opacity=".22"/>
-  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#shell)" stroke="#55476f" stroke-width="5"/>
-  <g stroke-linejoin="round" stroke-width="15">
-    <path d="M512 212 768 352 512 492 256 352Z" fill="#e4d6ff" stroke="#e4d6ff"/>
-    <path d="M244 389 494 526V811L244 671Z" fill="url(#left)" stroke="url(#left)"/>
-    <path d="M780 389 530 526V811L780 671Z" fill="url(#right)" stroke="url(#right)"/>
+  <rect x="100" y="110" width="824" height="824" rx="184" fill="#070B0F" opacity=".22"/>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#shell)" stroke="url(#rim)" stroke-width="5"/>
+  <g transform="translate(224 224) scale(18)">
+    <path fill="#79DFB8" d="M0 19C0 11 7 5 24 1C19 10 3 6 5.5 25C2 24 0 22 0 19Z
+                             M32 13C32 21 25 27 8 31C13 22 29 26 26.5 7C30 8 32 10 32 13Z"/>
+    <path fill="#F2F2F5" d="M21.2 9L21 16.64A5.4 5.4 0 1 1 13.93 11.36Z"/>
   </g>
-  <path d="M380 352 512 280 644 352 512 424Z" fill="#fff" opacity=".85"/>
 </svg>

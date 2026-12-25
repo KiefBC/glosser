@@ -2,7 +2,7 @@ use crate::{
     mining::{Miner, NowMining},
     priorities, Glosser, Source,
 };
-use gpui::{AppContext, Context, Window};
+use gpui::{App, AppContext, Context, Image, ImageFormat, Window};
 use std::{process::Command, sync::Arc};
 use tokio::sync::mpsc;
 use tray_icon::{
@@ -63,37 +63,34 @@ fn notification_command(title: &str, subtitle: &str, body: &str) -> Command {
     command
 }
 
-fn icon(active: bool) -> anyhow::Result<Icon> {
-    let mut pixels = Vec::with_capacity(36 * 36 * 4);
-    for y in 0..36 {
-        for x in 0..36 {
-            let mut coverage = 0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let dx = (x * 4 + sx - 72_i32).abs();
-                    let dy: i32 = y * 4 + sy - 72;
-                    let edge = dx.max(2 * dy.abs() + dx - 68);
-                    let inside = dx <= 58 && 2 * dy.abs() + dx <= 132;
-                    let seam = (2 * dy - dx + 14).abs() <= 9 || (dx <= 5 && dy >= -7);
-                    if inside
-                        && !seam
-                        && (active
-                            || edge >= 43
-                            || (2 * dy - dx + 14).abs() < 36
-                            || (dx < 20 && dy > 0))
-                    {
-                        coverage += 1;
-                    }
-                }
-            }
-            pixels.extend_from_slice(&[0, 0, 0, (coverage * 255 / 16) as u8]);
-        }
+fn menu_icon(svg: &[u8], cx: &App) -> anyhow::Result<Icon> {
+    const HEIGHT_POINTS: f64 = 18.0;
+
+    let image =
+        Image::from_bytes(ImageFormat::Svg, svg.to_vec()).to_image_data(cx.svg_renderer())?;
+    let mut pixels = image
+        .as_bytes(0)
+        .ok_or_else(|| anyhow::anyhow!("Missing menu icon frame"))?
+        .to_vec();
+    // macOS tints template images from the alpha channel for the current menu bar.
+    let (rgba, _) = pixels.as_chunks_mut::<4>();
+    for pixel in rgba {
+        pixel[..3].fill(0);
     }
-    Ok(Icon::from_rgba_with_scale(pixels, 36, 36, 2.0)?)
+    let size = image.size(0);
+    let height = u32::from(size.height);
+    Ok(Icon::from_rgba_with_scale(
+        pixels,
+        size.width.into(),
+        height,
+        f64::from(height) / HEIGHT_POINTS,
+    )?)
 }
 
 struct Tray {
     icon: TrayIcon,
+    idle_icon: Icon,
+    active_icon: Icon,
     status: MenuItem,
     detail: MenuItem,
     toggle: MenuItem,
@@ -116,8 +113,10 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("quit", "Quit Twitch Glosser", true, None),
         ])?;
+        let idle_icon = menu_icon(include_bytes!("../../assets/logos/stream-idle.svg"), cx)?;
+        let active_icon = menu_icon(crate::assets::LOGO_BYTES, cx)?;
         let icon = TrayIconBuilder::new()
-            .with_icon_templated(icon(false)?)
+            .with_icon_templated(idle_icon.clone())
             .with_tooltip("Twitch Glosser")
             .with_menu(Box::new(menu))
             .build()?;
@@ -138,6 +137,8 @@ impl Tray {
         .detach();
         Ok(Self {
             icon,
+            idle_icon,
+            active_icon,
             status,
             detail,
             toggle,
@@ -157,10 +158,14 @@ impl Tray {
         };
         let active = matches!(miner, Miner::Active { .. });
         if self.active != active {
-            if let Ok(next) = icon(active) {
-                let _ = self.icon.set_icon_templated(Some(next));
+            let next = if active {
+                &self.active_icon
+            } else {
+                &self.idle_icon
+            };
+            if self.icon.set_icon_templated(Some(next.clone())).is_ok() {
+                self.active = active;
             }
-            self.active = active;
         }
         self.status.set_text(&title);
         self.detail.set_text(&detail);
