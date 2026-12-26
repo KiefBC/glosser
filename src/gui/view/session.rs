@@ -483,6 +483,7 @@ mod tests {
         other.status = "Upcoming".into();
         inventory.finish(Ok(Dashboard {
             campaigns: vec![other, campaign("active")],
+            history: Default::default(),
             updated_at: String::new(),
         }));
         inventory.search("other");

@@ -70,6 +70,12 @@ impl Benefit {
     }
 }
 
+pub(super) enum ClaimResult {
+    Awarded,
+    AlreadyClaimed,
+    Unconfirmed,
+}
+
 /// Base drop structure
 #[derive(Clone)]
 pub struct BaseDrop {
@@ -242,10 +248,10 @@ impl BaseDrop {
             return Ok(false);
         };
 
-        Self::claim_instance(&self.twitch, claim_id).await
+        Ok(!matches!(Self::claim_instance(&self.twitch, claim_id).await?, ClaimResult::Unconfirmed))
     }
 
-    pub(super) async fn claim_instance(twitch: &Arc<Mutex<TwitchClient>>, claim_id: &str) -> Result<bool> {
+    pub(super) async fn claim_instance(twitch: &Arc<Mutex<TwitchClient>>, claim_id: &str) -> Result<ClaimResult> {
         let op = {
             let client = twitch.lock().await;
             crate::core::twitch::GQLOperation::from_persisted(&client.gql_queries["ClaimDrop"])
@@ -257,21 +263,25 @@ impl BaseDrop {
         
         if let Some(errors) = data.get("errors").and_then(|v| v.as_array()) {
             if !errors.is_empty() {
-                return Ok(false);
+                return Ok(ClaimResult::Unconfirmed);
             }
         }
 
         if let Some(claim_data) = data.get("claimDropRewards") {
             if claim_data.is_null() {
-                return Ok(false);
+                return Ok(ClaimResult::Unconfirmed);
             }
             
             if let Some(status) = claim_data.get("status").and_then(|v| v.as_str()) {
-                return Ok(status == "ELIGIBLE_FOR_ALL" || status == "DROP_INSTANCE_ALREADY_CLAIMED");
+                return Ok(match status {
+                    "ELIGIBLE_FOR_ALL" => ClaimResult::Awarded,
+                    "DROP_INSTANCE_ALREADY_CLAIMED" => ClaimResult::AlreadyClaimed,
+                    _ => ClaimResult::Unconfirmed,
+                });
             }
         }
 
-        Ok(false)
+        Ok(ClaimResult::Unconfirmed)
     }
 }
 

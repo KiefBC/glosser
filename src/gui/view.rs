@@ -2,6 +2,7 @@ mod account;
 mod campaigns;
 mod details;
 mod editor;
+mod history;
 mod identity;
 mod monitor;
 mod motion;
@@ -305,6 +306,8 @@ impl Render for Glosser {
             self.channel_list(cx)
         } else if self.monitor.page == Page::Activity {
             self.activity(cx)
+        } else if self.monitor.page == Page::History {
+            self.history(cx)
         } else if has_data {
             div()
                 .flex()
@@ -324,7 +327,7 @@ impl Render for Glosser {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.navigation(signed_in, cx))
+            .child(self.navigation(signed_in, viewport.width.into(), cx))
             .when(signed_in, |el| {
                 el.child(self.session(live, fraction, layout, cx))
                     .child(self.health(cx))

@@ -351,7 +351,7 @@ impl Update {
             && (inventory == InventoryStatus::Ready || !client.inventory.is_empty()))
         .then(|| {
             *revision = Some(client.inventory_revision());
-            Dashboard::from_inventory(client.campaign_catalog(), Utc::now())
+            Dashboard::from_client(client, Utc::now())
         });
         Self {
             channels: channel_rows(client),

@@ -183,6 +183,7 @@ async fn manual_collection_publishes_a_ready_reward_without_a_claim_notice() {
         let dashboard = update.inventory.unwrap();
         let reward = &dashboard.campaigns[0].drops[0];
         assert!(reward.claimable && !reward.claimed);
+        assert!(dashboard.history.is_empty());
         assert_eq!(reward.minutes, reward.required);
     }
     assert!(server.received_requests().await.unwrap().is_empty());
@@ -220,6 +221,11 @@ async fn confirmed_claim_reaches_view_before_next_drop_check() {
             let reward = &dashboard.campaigns[0].drops[0];
             if reward.claimed {
                 assert!(!reward.claimable);
+                assert_eq!(dashboard.history.len(), 1);
+                let claim = &dashboard.history[0];
+                assert_eq!(claim.game.as_deref(), Some("Example"));
+                assert_eq!(claim.reward, "Cape");
+                assert!(claim.at.is_some());
                 assert_eq!(reward.minutes, 30);
                 break;
             }
@@ -282,8 +288,8 @@ async fn priority_only_requires_a_linked_ranked_game_independent_of_search() {
     use twitch_miner::constants::PriorityMode;
     let client = watching().await;
     let mut inventory = Inventory::default();
-    inventory.finish(Ok(Dashboard::from_inventory(
-        &client.lock().await.inventory,
+    inventory.finish(Ok(Dashboard::from_client(
+        &*client.lock().await,
         Utc::now(),
     )));
     let fresh = || {
@@ -312,6 +318,7 @@ async fn priority_only_requires_a_linked_ranked_game_independent_of_search() {
         .is_empty());
     inventory.finish(Ok(Dashboard {
         campaigns: Vec::new(),
+        history: Default::default(),
         updated_at: String::new(),
     }));
     assert!(session_settings(automatic, &inventory).is_err());
@@ -414,7 +421,7 @@ async fn inventory_marks_estimated_minutes_until_twitch_confirms_them() {
             .get_mut("reward")
             .unwrap()
             .add_minutes(1);
-        let data = Dashboard::from_inventory(&c.inventory, Utc::now());
+        let data = Dashboard::from_client(&c, Utc::now());
         assert_eq!(data.campaigns[0].drops[0].watch_time(), "~2 / 30 min");
     }
     TwitchClient::process_drops(
@@ -426,7 +433,7 @@ async fn inventory_marks_estimated_minutes_until_twitch_confirms_them() {
     )
     .await
     .unwrap();
-    let data = Dashboard::from_inventory(&twitch.lock().await.inventory, Utc::now());
+    let data = Dashboard::from_client(&*twitch.lock().await, Utc::now());
     assert_eq!(data.campaigns[0].drops[0].watch_time(), "2 / 30 min");
     release(&twitch).await;
 }

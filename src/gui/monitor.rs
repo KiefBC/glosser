@@ -8,6 +8,7 @@ pub enum Page {
     Campaigns,
     Channels,
     Activity,
+    History,
 }
 
 pub struct Entry {

@@ -131,6 +131,7 @@ mod tests {
             drops: vec![],
         };
         inventory.finish(Ok(Dashboard {
+            history: Default::default(),
             updated_at: String::new(),
             campaigns: vec![
                 campaign("A", "Upcoming", true),

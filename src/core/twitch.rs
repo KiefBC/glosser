@@ -12,7 +12,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::constants::{ClientInfo, client_type, GQLPersistedQuery, State, gql_queries};
 use crate::core::channel::{Channel, DropProgress};
-use crate::core::inventory::DropsCampaign;
+use crate::core::inventory::{ClaimResult, DropsCampaign};
 use crate::core::websocket::WebsocketTopic;
 use crate::errors::MinerError;
 use crate::utils::{ExponentialBackoff, RateLimiter};
@@ -553,6 +553,7 @@ pub struct TwitchClient {
     pub state: Arc<RwLock<State>>,
     pub state_change: Arc<Notify>,
     updates: tokio::sync::watch::Sender<InventoryStatus>,
+    history: history::History,
     claims: Option<tokio::sync::mpsc::Sender<ClaimedReward>>,
     pub client_type: ClientInfo,
     pub session: Option<Client>,
@@ -627,6 +628,7 @@ impl TwitchClient {
             full_cleanup: false,
             linked_only: false,
             unlinked_inventory: Vec::new(),
+            history: Default::default(),
             claims: None,
             inventory: Vec::new(),
             drops: HashMap::new(),
@@ -850,6 +852,9 @@ struct GqlTransport {
 }
 
 mod gql;
+mod history;
+
+pub use history::Claim;
 
 impl TwitchClient {
     pub async fn fetch_campaigns(
@@ -862,7 +867,8 @@ impl TwitchClient {
 
     pub async fn fetch_inventory(&mut self) -> Result<()> {
         let user_id = self.auth_state.read().user_id.context("Missing campaign user ID")?;
-        let inventory = self.gql_transport().await?.load_inventory(&self.self_arc().await, user_id).await?;
+        let (inventory, claims) = self.gql_transport().await?.load_inventory(&self.self_arc().await, user_id).await?;
+        self.history.merge(claims);
         self.commit_inventory(inventory).await
     }
 
@@ -878,7 +884,7 @@ impl TwitchClient {
                 .collect();
             (client.gql_transport().await?, user_id, before)
         };
-        let mut inventory = transport.load_inventory(twitch, user_id).await?;
+        let (mut inventory, claims) = transport.load_inventory(twitch, user_id).await?;
         let mut client = twitch.lock().await;
         for campaign in &mut inventory {
             for (id, drop) in &mut campaign.timed_drops {
@@ -892,6 +898,7 @@ impl TwitchClient {
                 }
             }
         }
+        client.history.merge(claims);
         client.commit_inventory(inventory).await
     }
 }
@@ -947,7 +954,7 @@ impl GqlTransport {
         &self,
         twitch: &Arc<tokio::sync::Mutex<TwitchClient>>,
         user_id: i64,
-    ) -> Result<Vec<DropsCampaign>> {
+    ) -> Result<(Vec<DropsCampaign>, Vec<Claim>)> {
         info!("Fetching inventory");
         let queries = gql_queries();
         let response = self.send(vec![GQLOperation::from_persisted(&queries["Inventory"])]).await?;
@@ -961,11 +968,8 @@ impl GqlTransport {
             .unwrap_or_default();
 
         // Extract claimed benefits
-        let game_event_drops = inventory
-            .get("gameEventDrops")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+        let game_event_drops = inventory["gameEventDrops"].as_array()
+            .map(Vec::as_slice).unwrap_or_default();
 
         let claimed_benefits: HashMap<String, chrono::DateTime<chrono::Utc>> = game_event_drops
             .iter()
@@ -1030,11 +1034,22 @@ impl GqlTransport {
                 return Err(err);
             }
         }
-        Ok(inventory)
+        let claims = history::inventory_claims(game_event_drops, available_list, &inventory);
+        Ok((inventory, claims))
     }
 }
 
 impl TwitchClient {
+    pub fn load_claim_history(&mut self, user_id: i64) {
+        let path = crate::settings::Settings::get_settings_path()
+            .with_file_name(format!("claims-{user_id}.json"));
+        self.history = history::History::open(path);
+    }
+
+    pub fn claim_history(&self) -> Arc<[Claim]> {
+        self.history.rows.clone()
+    }
+
     pub fn campaign_catalog(&self) -> impl Iterator<Item = &DropsCampaign> {
         self.inventory.iter().chain(&self.unlinked_inventory)
     }
@@ -2511,7 +2526,9 @@ impl TwitchClient {
     ) -> Option<String> {
         let claim = twitch.lock().await.prepare_claim(drop_id, event_instance)?;
         match crate::core::inventory::BaseDrop::claim_instance(twitch, &claim.instance).await {
-            Ok(true) => {
+            Ok(ClaimResult::Unconfirmed) => warn!("Drop claim was not confirmed"),
+            Ok(result) => {
+                let at = matches!(result, ClaimResult::Awarded).then(chrono::Utc::now);
                 let mut client = twitch.lock().await;
                 let index = client.inventory.iter().position(|c| c.id == claim.campaign_id)?;
                 let drop = client.inventory[index].timed_drops.get_mut(drop_id)?;
@@ -2522,6 +2539,9 @@ impl TwitchClient {
                 drop.base.is_claimed = true;
                 drop.real_current_minutes = drop.required_minutes;
                 drop.reset_extra_minutes();
+                let campaign = &client.inventory[index];
+                let claims = Claim::for_drop(&campaign.game.name, &campaign.timed_drops[drop_id].base, at);
+                client.history.merge(claims);
                 client.sync_campaign(index);
                 info!("Drop claim confirmed");
                 if let Some(sender) = client.claims.clone() {
@@ -2538,7 +2558,6 @@ impl TwitchClient {
                     let _ = sender.send(notice).await;
                 }
             }
-            Ok(false) => warn!("Drop claim was not confirmed"),
             Err(err) => warn!("Drop claim failed: {err}"),
         }
         Some(claim.campaign_id.clone())

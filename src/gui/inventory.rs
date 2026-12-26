@@ -105,6 +105,10 @@ impl Inventory {
         self.snapshot.as_ref()
     }
 
+    pub fn history(&self) -> &[twitch_miner::core::twitch::Claim] {
+        self.snapshot().map_or(&[], |data| &data.history)
+    }
+
     pub fn filter(&self) -> Filter {
         self.filter
     }
@@ -206,6 +210,7 @@ mod tests {
     fn snapshot() -> Dashboard {
         Dashboard {
             campaigns: vec![campaign("A", "Upcoming"), campaign("B", "Active")],
+            history: Default::default(),
             updated_at: "12:15".into(),
         }
     }

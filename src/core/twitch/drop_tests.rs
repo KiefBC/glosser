@@ -435,6 +435,8 @@ async fn claim_event_confirms_all_lookups_before_polling_the_next_drop() {
     {
         let c = twitch.lock().await;
         assert!(c.inventory[0].timed_drops["expected"].base.is_claimed);
+        assert_eq!(c.claim_history().len(), 1);
+        assert_eq!(c.claim_history()[0].at, None);
         assert!(
             c.campaigns["campaign"].timed_drops["expected"]
                 .base

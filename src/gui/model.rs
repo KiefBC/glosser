@@ -7,7 +7,7 @@ use tokio::{runtime::Builder, sync::Mutex, time::timeout};
 use twitch_miner::{
     core::{
         inventory::{DropsCampaign, TimedDrop},
-        twitch::{AuthState, TwitchClient},
+        twitch::{AuthState, Claim, TwitchClient},
     },
     settings::Settings,
     utils::{create_nonce, CHARS_HEX_LOWER},
@@ -18,6 +18,7 @@ pub const INVENTORY_URL: &str = "https://www.twitch.tv/drops/inventory";
 #[derive(Clone, Debug)]
 pub struct Dashboard {
     pub campaigns: Vec<Campaign>,
+    pub history: Arc<[Claim]>,
     pub updated_at: String,
 }
 
@@ -82,6 +83,7 @@ pub(crate) async fn authenticate(client: &mut TwitchClient) -> Result<(), &'stat
     auth.access_token = Some(token);
     auth.device_id = Some(create_nonce(CHARS_HEX_LOWER, 32));
     client.publish_auth(auth);
+    client.load_claim_history(user_id);
     Ok(())
 }
 
@@ -91,15 +93,12 @@ async fn refresh(
 ) -> Result<Dashboard, &'static str> {
     twitch.lock().await.set_self_arc(Arc::clone(twitch)).await;
     let result = timeout(limit, TwitchClient::refresh_inventory(twitch)).await;
-    let (inventory, maintenance) = {
+    let (dashboard, maintenance) = {
         let mut client = twitch.lock().await;
         client.self_arc.write().await.take();
-        client.campaigns.clear();
-        client.drops.clear();
-        (
-            std::mem::take(&mut client.inventory),
-            client.mnt_task.take(),
-        )
+        let dashboard = Dashboard::from_client(&client, Utc::now());
+        client.clear_inventory();
+        (dashboard, client.mnt_task.take())
     };
     if let Some(task) = maintenance {
         task.abort();
@@ -108,14 +107,11 @@ async fn refresh(
     result
         .map_err(|_| "Loading Twitch inventory timed out. Try again.")?
         .map_err(|_| "Could not load your Twitch inventory. Try again.")?;
-    Ok(Dashboard::from_inventory(&inventory, Utc::now()))
+    Ok(dashboard)
 }
 
 impl Dashboard {
-    pub(crate) fn from_inventory<'a>(
-        inventory: impl IntoIterator<Item = &'a DropsCampaign>,
-        now: DateTime<Utc>,
-    ) -> Self {
+    pub(crate) fn from_client(client: &TwitchClient, now: DateTime<Utc>) -> Self {
         let schedule = |campaign: &DropsCampaign| {
             if !campaign.valid || now >= campaign.ends_at {
                 (2, campaign.ends_at, "Expired")
@@ -125,7 +121,7 @@ impl Dashboard {
                 (0, campaign.ends_at, "Active")
             }
         };
-        let mut inventory: Vec<_> = inventory.into_iter().collect();
+        let mut inventory: Vec<_> = client.campaign_catalog().collect();
         inventory
             .sort_unstable_by(|a, b| schedule(a).cmp(&schedule(b)).then_with(|| a.id.cmp(&b.id)));
         let campaigns = inventory
@@ -154,6 +150,7 @@ impl Dashboard {
             .collect();
         Self {
             campaigns,
+            history: client.claim_history(),
             updated_at: now.format("%H:%M:%S UTC").to_string(),
         }
     }
@@ -324,7 +321,7 @@ mod tests {
         let reward = |id: &str, required: i32, progress: Value| {
             json!({
                 "id": id, "startAt": start, "endAt": end, "requiredMinutesWatched": required,
-                "benefitEdges": [{"benefit": {"name": "Hat", "imageAssetURL":"https://static-cdn.jtvnw.net/hat.png"}}], "self": progress
+                "benefitEdges": [{"benefit": {"id": id, "name": "Hat", "imageAssetURL":"https://static-cdn.jtvnw.net/hat.png"}}], "self": progress
             })
         };
         let mut active = campaign("live", start, end);
@@ -348,7 +345,10 @@ mod tests {
             json!("https://accounts.example.com/connect?provider=twitch&game=12#drops");
         active["accountLinkURL"] = soon["accountLinkURL"].clone();
         let data = json!({
-            "gameEventDrops": [],
+            "gameEventDrops": [
+                {"id":"old", "name":"Boots", "game":{"displayName":"Past game"}, "lastAwardedAt":start},
+                {"id":"done", "name":"Hat", "game":null, "lastAwardedAt":now}
+            ],
             "dropCampaignsInProgress": [
                 campaign("past", start - chrono::Duration::hours(2), start),
                 soon,
@@ -372,6 +372,14 @@ mod tests {
         assert_eq!(Arc::strong_count(&twitch), 1);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
         assert!(dashboard.updated_at.ends_with(" UTC"));
+        assert_eq!(dashboard.history.len(), 2);
+        let latest = &dashboard.history[0];
+        assert_eq!(latest.game.as_deref(), Some("Example"));
+        assert_eq!(latest.reward, "Hat");
+        assert_eq!(latest.at, Some(now));
+        assert_eq!(dashboard.history[1].game.as_deref(), Some("Past game"));
+        assert_eq!(dashboard.history[1].reward, "Boots");
+        assert_eq!(dashboard.history[1].at, Some(start));
         let campaigns = dashboard.campaigns;
         assert_eq!(
             campaigns

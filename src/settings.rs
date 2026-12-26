@@ -109,7 +109,7 @@ impl Settings {
         }
     }
 
-    fn get_settings_path() -> PathBuf {
+    pub(crate) fn get_settings_path() -> PathBuf {
         if let Ok(data_dir) = std::env::var("XDG_DATA_HOME") {
             PathBuf::from(data_dir).join("twitch-miner").join("settings.json")
         } else if let Ok(home) = std::env::var("HOME") {

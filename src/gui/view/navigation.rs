@@ -63,11 +63,16 @@ impl Glosser {
             self.channel_scroll
                 .scroll_to_item(0, gpui::ScrollStrategy::Top);
         }
+        if page == Page::History && !self.inventory.history().is_empty() {
+            self.history_scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
         self.monitor_scroll.set_offset(Default::default());
         cx.notify();
     }
 
-    pub(super) fn navigation(&self, signed_in: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn navigation(&self, signed_in: bool, width: f32, cx: &Context<Self>) -> Div {
+        let captions = !signed_in || self.editor.is_some() || width >= 920.;
         let bar = row()
             .flex_none()
             .h(px(HEADER_HEIGHT))
@@ -103,6 +108,7 @@ impl Glosser {
                         (Page::Campaigns, "Campaigns", IconName::LayoutDashboard),
                         (Page::Channels, "Channels", IconName::GalleryVerticalEnd),
                         (Page::Activity, "Activity", IconName::SquareTerminal),
+                        (Page::History, "History", IconName::Calendar),
                     ]
                     .map(|(page, title, symbol)| {
                         row()
@@ -133,11 +139,16 @@ impl Glosser {
         });
         bar.when(self.panel.is_none(), |el| {
             el.child(
-                tool("settings", "Settings", IconName::Settings, Some("Settings"))
-                    .when(self.editor.is_some(), |el| el.bg(rgb(SELECTED)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(Section::General, window, cx)
-                    })),
+                tool(
+                    "settings",
+                    "Settings",
+                    IconName::Settings,
+                    captions.then_some("Settings"),
+                )
+                .when(self.editor.is_some(), |el| el.bg(rgb(SELECTED)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(Section::General, window, cx)
+                })),
             )
         })
         .when(
@@ -148,7 +159,7 @@ impl Glosser {
                         "sign-out",
                         "Sign out",
                         IconName::CircleUser,
-                        Some("Sign out"),
+                        captions.then_some("Sign out"),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.account_action(window, cx))),
                 )
