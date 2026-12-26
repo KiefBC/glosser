@@ -172,13 +172,10 @@ impl Glosser {
                     .child(mono(count.to_string(), 12., MUTED))
                     .child(div().flex_1())
                     .child(
-                        div().w(relative(0.52)).max_w(px(360.)).child(
-                            Input::new(&self.search)
-                                .prefix(icon(IconName::Search, 15., MUTED))
-                                .cleanable(true)
-                                .text_size(px(13.))
-                                .bg(rgb(PANEL)),
-                        ),
+                        div()
+                            .w(relative(0.52))
+                            .max_w(px(360.))
+                            .child(search_input(&self.search)),
                     ),
             )
             .child(

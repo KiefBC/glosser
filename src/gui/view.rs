@@ -85,6 +85,14 @@ fn icon(name: IconName, size: f32, color: u32) -> Icon {
     Icon::new(name).size(px(size)).text_color(rgb(color))
 }
 
+fn search_input(state: &gpui::Entity<gpui_component::input::InputState>) -> Input {
+    Input::new(state)
+        .prefix(icon(IconName::Search, 15., MUTED))
+        .cleanable(true)
+        .text_size(px(13.))
+        .bg(rgb(PANEL))
+}
+
 fn display(text: impl Into<SharedString>, size: f32) -> Div {
     label(text, size, TEXT)
         .font_weight(FontWeight::SEMIBOLD)

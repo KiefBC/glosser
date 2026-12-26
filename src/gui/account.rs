@@ -369,6 +369,8 @@ impl Glosser {
         }
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.history_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.panel = Some(Panel::SigningOut);
         if self.miner.request_close() {
             self.finish_sign_out();

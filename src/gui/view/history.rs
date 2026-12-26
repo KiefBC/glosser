@@ -4,7 +4,8 @@ use twitch_miner::core::twitch::Claim;
 
 impl Glosser {
     pub(super) fn history(&self, cx: &Context<Self>) -> Div {
-        let count = self.inventory.history().len();
+        let total = self.inventory.history().len();
+        let count = self.inventory.history_indices().len();
         let page = column()
             .flex_1()
             .min_h_0()
@@ -14,14 +15,27 @@ impl Glosser {
             .child(
                 row()
                     .gap_3()
+                    .child(
+                        div()
+                            .w(relative(0.35))
+                            .max_w(px(360.))
+                            .child(search_input(&self.history_search)),
+                    )
                     .child(display("Claimed drops", 19.))
-                    .when(count > 0, |el| {
-                        let noun = if count == 1 { "reward" } else { "rewards" };
-                        el.child(label(format!("{count} {noun} · Newest first"), 12., MUTED))
+                    .when(total > 0, |el| {
+                        let noun = if total == 1 { "reward" } else { "rewards" };
+                        let summary = if count == total {
+                            format!("{total} {noun}")
+                        } else {
+                            format!("{count} of {total} {noun}")
+                        };
+                        el.child(label(format!("{summary} · Newest first"), 12., MUTED))
                     }),
             );
         if count == 0 {
-            let message = if self.inventory.loading {
+            let message = if total > 0 {
+                "No matching drops. Try another game or drop name."
+            } else if self.inventory.loading {
                 "Loading claimed drops…"
             } else if self.inventory.error.is_some() {
                 "Couldn’t load claimed drops. Refresh your inventory to try again."
@@ -34,7 +48,15 @@ impl Glosser {
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child(icon(IconName::Inbox, 23., MUTED))
+                    .child(icon(
+                        if total > 0 {
+                            IconName::Search
+                        } else {
+                            IconName::Inbox
+                        },
+                        23.,
+                        MUTED,
+                    ))
                     .child(label(message, 14., MUTED)),
             );
         }
@@ -59,10 +81,10 @@ impl Glosser {
                         "history-rows",
                         count,
                         cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                            this.inventory.history()[range.clone()]
+                            let history = this.inventory.history();
+                            this.inventory.history_indices()[range]
                                 .iter()
-                                .zip(range)
-                                .map(|(claim, index)| history_row(index, claim))
+                                .map(|&index| history_row(index, &history[index]))
                                 .collect()
                         }),
                     )
@@ -95,11 +117,7 @@ fn history_row(index: usize, claim: &Claim) -> impl IntoElement {
                 .to_string()
         })
         .unwrap_or_else(|| "Time unavailable".into());
-    let game = claim
-        .game
-        .as_deref()
-        .or(claim.hint.as_deref())
-        .unwrap_or("Game unavailable");
+    let game = crate::inventory::history_game(claim);
     let description = format!("{game} · {}\n{time}", claim.reward);
     line(
         label(

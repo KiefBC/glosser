@@ -63,9 +63,8 @@ impl Glosser {
             self.channel_scroll
                 .scroll_to_item(0, gpui::ScrollStrategy::Top);
         }
-        if page == Page::History && !self.inventory.history().is_empty() {
-            self.history_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        if page == Page::History {
+            self.reveal_history();
         }
         self.monitor_scroll.set_offset(Default::default());
         cx.notify();

@@ -1,4 +1,13 @@
 use crate::model::{Campaign, Dashboard, Reward};
+use twitch_miner::core::twitch::Claim;
+
+pub fn history_game(claim: &Claim) -> &str {
+    claim
+        .game
+        .as_deref()
+        .or(claim.hint.as_deref())
+        .unwrap_or("Game unavailable")
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Filter {
@@ -41,6 +50,8 @@ pub struct Inventory {
     pub selected: Option<String>,
     visible_indices: Vec<usize>,
     query: String,
+    history_query: String,
+    history_indices: Vec<usize>,
     excluded: std::collections::HashSet<String>,
 }
 
@@ -85,7 +96,14 @@ impl Inventory {
             Ok(mut snapshot) => {
                 self.error = None;
                 sort_campaigns(&mut snapshot.campaigns);
+                let history_changed = self
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|old| !std::sync::Arc::ptr_eq(&old.history, &snapshot.history));
                 self.snapshot = Some(snapshot);
+                if history_changed {
+                    self.filter_history();
+                }
                 self.rebuild_visible();
             }
         }
@@ -105,8 +123,31 @@ impl Inventory {
         self.snapshot.as_ref()
     }
 
-    pub fn history(&self) -> &[twitch_miner::core::twitch::Claim] {
+    pub fn history(&self) -> &[Claim] {
         self.snapshot().map_or(&[], |data| &data.history)
+    }
+
+    pub fn history_indices(&self) -> &[usize] {
+        &self.history_indices
+    }
+
+    pub fn search_history(&mut self, text: &str) {
+        self.history_query = text.trim().to_lowercase();
+        self.filter_history();
+    }
+
+    fn filter_history(&mut self) {
+        let query = &self.history_query;
+        self.history_indices.clear();
+        let Some(data) = &self.snapshot else { return };
+        for (index, claim) in data.history.iter().enumerate() {
+            if query.is_empty()
+                || history_game(claim).to_lowercase().contains(query)
+                || claim.reward.to_lowercase().contains(query)
+            {
+                self.history_indices.push(index);
+            }
+        }
     }
 
     pub fn filter(&self) -> Filter {
@@ -213,6 +254,38 @@ mod tests {
             history: Default::default(),
             updated_at: "12:15".into(),
         }
+    }
+
+    #[test]
+    fn history_search_matches_games_and_drops_independently_of_campaigns() {
+        let mut state = Inventory::default();
+        let mut data = snapshot();
+        let claims: Vec<Claim> = serde_json::from_value(serde_json::json!([
+            {"id":"1", "game":"Albion Online", "reward":"Golden Chest"},
+            {"id":"2", "hint":"Last Epoch (inferred)", "reward":"Cape"},
+            {"id":"3", "reward":"Silver Chest"}
+        ]))
+        .unwrap();
+        data.history = claims.into();
+        state.finish(Ok(data.clone()));
+        state.search("no such campaign");
+        assert_eq!(state.history_indices(), [0, 1, 2]);
+        state.search_history("  ALBiOn  ");
+        assert_eq!(state.history_indices(), [0]);
+        state.search_history("epoch");
+        assert_eq!(state.history_indices(), [1]);
+        state.search_history("CHEst");
+        assert_eq!(state.history_indices(), [0, 2]);
+        state.search_history("no such reward");
+        assert!(state.history_indices().is_empty());
+        state.search_history("  ");
+        assert_eq!(state.history_indices(), [0, 1, 2]);
+        assert_eq!(state.visible().len(), 0);
+
+        state.search_history("cape");
+        data.history = vec![data.history[1].clone()].into();
+        state.finish(Ok(data));
+        assert_eq!(state.history_indices(), [0]);
     }
 
     #[test]

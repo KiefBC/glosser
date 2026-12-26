@@ -44,6 +44,7 @@ struct Glosser {
     proxy: Entity<InputState>,
     exclusion: Entity<InputState>,
     search: Entity<InputState>,
+    history_search: Entity<InputState>,
     focus: FocusHandle,
     gauge: view::Motion,
     list_scroll: gpui::UniformListScrollHandle,
@@ -55,15 +56,28 @@ struct Glosser {
 
 impl Glosser {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search games or drops")
-                .clean_on_escape()
-        });
+        let mut search_input = |cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Search games or drops")
+                    .clean_on_escape()
+            })
+        };
+        let search = search_input(cx);
+        let history_search = search_input(cx);
         cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.inventory.search(&input.read(cx).value());
                 this.reveal_selection();
+                cx.notify();
+            }
+        })
+        .detach();
+
+        cx.subscribe(&history_search, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.inventory.search_history(&input.read(cx).value());
+                this.reveal_history();
                 cx.notify();
             }
         })
@@ -108,6 +122,7 @@ impl Glosser {
             }),
             exclusion: cx.new(|cx| InputState::new(window, cx).placeholder("Exact game name")),
             search,
+            history_search,
             focus,
             gauge: Default::default(),
             list_scroll: gpui::UniformListScrollHandle::new(),
@@ -350,6 +365,13 @@ impl Glosser {
         self.reveal_row();
     }
 
+    fn reveal_history(&self) {
+        if !self.inventory.history_indices().is_empty() {
+            self.history_scroll
+                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+    }
+
     fn reveal_row(&self) {
         let index = self
             .inventory
@@ -378,8 +400,13 @@ impl Glosser {
                 cx.notify();
             }
             "f" if self.panel.is_none() && self.editor.is_none() && key.modifiers.secondary() => {
-                self.monitor.page = Page::Campaigns;
-                self.search.update(cx, |input, cx| input.focus(window, cx));
+                let search = if self.monitor.page == Page::History {
+                    &self.history_search
+                } else {
+                    self.monitor.page = Page::Campaigns;
+                    &self.search
+                };
+                search.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
