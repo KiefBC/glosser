@@ -21,3 +21,16 @@ macos-app:
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose "$(APP)"
 	ditto -c -k --norsrc --keepParent "$(APP)" "$(RELEASE)/Twitch Glosser.zip"
+
+.PHONY: test-core test-gui verify
+
+test-core:
+	cargo test $(CARGO_FLAGS) --lib $(FILTER)
+
+test-gui:
+	cargo test $(CARGO_FLAGS) --features gpui-ui --bin twitch-glosser $(FILTER)
+
+# Keep the two Cargo invocations sequential, even under make -j.
+verify:
+	cargo test $(CARGO_FLAGS) --features gpui-ui
+	cargo clippy $(CARGO_FLAGS) --features gpui-ui --all-targets --no-deps -- -D warnings

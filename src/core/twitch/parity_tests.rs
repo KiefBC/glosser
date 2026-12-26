@@ -270,6 +270,9 @@ async fn channel_limit_applies_after_checking_all_distinct_allowed_streams() {
         c.change_state(State::ChannelsFetch);
     }
     TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    // Scanning 200 channels can use up Tokio's cooperative budget. Yield before
+    // the final checks so Wiremock's synchronous Drop can poll its async locks.
+    tokio::task::yield_now().await;
     let c = twitch.lock().await;
     assert!(
         c.channels.contains_key(&last),

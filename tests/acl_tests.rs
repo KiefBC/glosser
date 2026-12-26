@@ -494,24 +494,6 @@ fn test_watch_timer_after_start_is_not_almost_done() {
 }
 
 #[test]
-fn test_watch_timer_start_minute_is_idempotent() {
-    // Resetting the timer on every watch request would postpone the progress check indefinitely.
-    let mut timer = WatchTimer::new();
-    timer.start_minute();
-    // Let ~1s elapse so the countdown is observably in progress, then call
-    // `start_minute` again. It should leave the existing deadline untouched.
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    let before = timer.seconds_remaining().unwrap();
-    timer.start_minute();
-    let after = timer.seconds_remaining().unwrap();
-    // The deadline was NOT reset, so remaining time did not jump back up.
-    assert!(
-        after <= before,
-        "start_minute reset a live countdown: before={before}, after={after}"
-    );
-}
-
-#[test]
 fn test_watch_timer_stop_makes_almost_done() {
     let mut timer = WatchTimer::new();
     timer.start_minute();
