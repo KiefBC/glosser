@@ -26,6 +26,7 @@ fn worker() -> (Miner, mpsc::Receiver<Command>, oneshot::Receiver<()>) {
 
 async fn watching() -> Client {
     let twitch = Arc::new(Mutex::new(TwitchClient::new("".into(), Settings::load())));
+    twitch.lock().await.settings.write().set_auto_claim(true);
     let now = Utc::now();
     let start = now - chrono::Duration::hours(1);
     let end = now + chrono::Duration::hours(2);
@@ -150,6 +151,42 @@ async fn refresh_reuses_mining_client_and_stop_blocks_late_updates() {
     assert!(miner.can_start(&inventory));
     assert_eq!(inventory.visible().count(), 1);
     timeout(LIMIT, observer).await.unwrap().unwrap();
+    release(&twitch).await;
+}
+
+#[tokio::test]
+async fn manual_collection_publishes_a_ready_reward_without_a_claim_notice() {
+    let twitch = watching().await;
+    let server = MockServer::start().await;
+    let (mut changes, mut claims, mut revision) = {
+        let mut client = twitch.lock().await;
+        client.gql_endpoint = server.uri();
+        client.settings.write().set_auto_claim(false);
+        (
+            client.subscribe_updates(),
+            client.subscribe_claims(),
+            Some(client.inventory_revision()),
+        )
+    };
+    let event = json!({"type":"drop-claim","data":{
+        "drop_id":"reward","drop_instance_id":"instance"
+    }});
+    timeout(LIMIT, TwitchClient::process_drops(&twitch, 42, &event))
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
+    {
+        let client = twitch.lock().await;
+        let update = Update::snapshot(&client, *changes.borrow_and_update(), &mut revision);
+        assert!(update.current.is_none());
+        let dashboard = update.inventory.unwrap();
+        let reward = &dashboard.campaigns[0].drops[0];
+        assert!(reward.claimable && !reward.claimed);
+        assert_eq!(reward.minutes, reward.required);
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(claims.try_recv().is_err());
     release(&twitch).await;
 }
 
@@ -424,6 +461,7 @@ async fn changing_mining_settings_rebuilds_discovery_and_http_session() {
     draft.set_exclude(["Example".to_string()].into());
     draft.set_available_drops_check(true);
     draft.set_enable_badges_emotes(true);
+    draft.set_auto_claim(false);
     draft.set_proxy(Some("http://127.0.0.1:9999".into()));
     twitch.lock().await.session = Some(reqwest::Client::new());
     let Miner::Active { session, .. } = &miner else {
@@ -442,10 +480,24 @@ async fn changing_mining_settings_rebuilds_discovery_and_http_session() {
         assert!(settings.is_excluded("Example"));
         assert!(settings.available_drops_check());
         assert!(settings.enable_badges_emotes());
+        assert!(!settings.auto_claim());
     }
     miner.stop();
     timeout(LIMIT, observer).await.unwrap().unwrap();
     release(&twitch).await;
+}
+
+#[test]
+fn changing_only_auto_claim_reaches_the_active_worker() {
+    let (miner, mut commands, _cancel) = worker();
+    let mut draft = Settings::load();
+    let mut current = draft.clone();
+    current.set_auto_claim(!draft.auto_claim());
+    miner.save_settings(&current, &mut draft).unwrap();
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::Apply(settings)) if settings.auto_claim() == draft.auto_claim()
+    ));
 }
 
 #[test]

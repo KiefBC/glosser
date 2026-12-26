@@ -119,7 +119,10 @@ impl BaseDrop {
         let mut is_claimed = false;
 
         if let Some(self_data) = data.get("self") {
-            claim_id = self_data.get("dropInstanceID").and_then(|v| v.as_str()).map(|s| s.to_string());
+            claim_id = self_data.get("dropInstanceID")
+                .and_then(|v| v.as_str())
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
             is_claimed = self_data.get("isClaimed").and_then(|v| v.as_bool()).unwrap_or(false);
         } else {
             // Check if benefits were claimed during the drop window
@@ -163,9 +166,13 @@ impl BaseDrop {
             .all(|pid| timed_drops.get(pid).map(|d| d.base.is_claimed).unwrap_or(false))
     }
 
+    fn needs_watch_time(&self) -> bool {
+        !self.is_claimed && self.claim_id.is_none()
+    }
+
     fn base_earn_conditions(&self, timed_drops: &HashMap<String, TimedDrop>) -> bool {
-        self.preconditions_met(timed_drops)
-            && !self.is_claimed
+        self.needs_watch_time()
+            && self.preconditions_met(timed_drops)
             && (!self.benefits.is_empty()
                 || timed_drops.values().any(|drop| {
                     !drop.base.is_claimed && drop.base.precondition_drops.contains(&self.id)
@@ -303,13 +310,11 @@ impl TimedDrop {
             .unwrap_or(0) as i32;
 
         let extra_current_minutes = 0;
-        let is_claimed = base.is_claimed;
-
-        // Claimed drops may report inconsistent current minutes
-        let real_current_minutes = if is_claimed {
-            required_minutes
-        } else {
+        // Twitch may report stale minutes for an earned reward, even before manual collection.
+        let real_current_minutes = if base.needs_watch_time() {
             real_current_minutes
+        } else {
+            required_minutes
         };
 
         Ok(Self {
@@ -367,7 +372,7 @@ impl TimedDrop {
     }
 
     pub fn base_can_earn(&self) -> bool {
-        !self.base.is_claimed
+        self.base.needs_watch_time()
             && self.base.starts_at <= Utc::now()
             && Utc::now() < self.base.ends_at
             && self.required_minutes > 0
@@ -731,8 +736,15 @@ impl DropsCampaign {
     }
 
     pub fn update_real_minutes(&mut self, delta: i32) {
-        for drop in self.timed_drops.values_mut() {
-            drop.update_real_minutes(delta);
+        // A stream advances parallel drops, but never a locked step in a chain.
+        let eligible: Vec<_> = self.timed_drops.iter()
+            .filter(|(_, drop)| drop.base.can_earn(&self.timed_drops))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in eligible {
+            if let Some(drop) = self.timed_drops.get_mut(&id) {
+                drop.update_real_minutes(delta);
+            }
         }
     }
 

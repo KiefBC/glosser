@@ -1964,9 +1964,11 @@ impl TwitchClient {
                 State::GamesUpdate => {
                     let now = chrono::Utc::now();
                     let mut claims = Vec::new();
-                    for campaign in client.inventory.iter().filter(|c| now >= c.starts_at) {
-                        for drop in campaign.drops().filter(|d| d.base.can_claim(campaign.ends_at)) {
-                            claims.push(drop.base.id.clone());
+                    if client.settings.read().auto_claim() {
+                        for campaign in client.inventory.iter().filter(|c| now >= c.starts_at) {
+                            for drop in campaign.drops().filter(|d| d.base.can_claim(campaign.ends_at)) {
+                                claims.push(drop.base.id.clone());
+                            }
                         }
                     }
                     drop(client);
@@ -2480,11 +2482,14 @@ impl TwitchClient {
     }
 
     fn prepare_claim(&mut self, drop_id: &str, event_instance: Option<&str>) -> Option<PendingClaim> {
+        // Recheck here so an applied preference also covers queued claims and live events.
+        let auto_claim = self.settings.read().auto_claim();
         let (index, campaign) = self.inventory.iter_mut().enumerate()
             .find(|(_, campaign)| campaign.timed_drops.contains_key(drop_id))?;
         let drop = campaign.timed_drops.get_mut(drop_id)?;
         let instance = event_instance.or(drop.base.claim_id.as_deref())?;
         if instance.is_empty() || drop.base.is_claimed
+            || (!auto_claim && drop.base.claim_id.as_deref() == Some(instance))
             || self.pending_claims.lock().contains(drop_id)
             || self.attempted_instances.contains(instance)
         {
@@ -2497,9 +2502,19 @@ impl TwitchClient {
         }
         let eligible = drop.base.can_claim(campaign.ends_at);
         if event_instance.is_some() {
+            // Publish the earned reward even if the user will collect it on Twitch.
+            let manual = eligible && !auto_claim;
+            if manual {
+                drop.real_current_minutes = drop.required_minutes;
+                drop.reset_extra_minutes();
+            }
+            let reselect = manual && !campaign.can_earn(None) && self.state() == State::Restart;
             self.sync_campaign(index);
+            if reselect {
+                self.change_state(State::GamesUpdate);
+            }
         }
-        if !eligible {
+        if !eligible || !auto_claim {
             return None;
         }
         self.attempted_instances.insert(instance.clone());
@@ -2903,6 +2918,10 @@ impl TwitchClient {
         let operation = {
             let client = twitch.lock().await;
             client.change_state(State::InventoryFetch);
+            if !client.settings.read().auto_claim() {
+                // Keep Twitch's reminder while the user is responsible for collection.
+                return Ok(());
+            }
             GQLOperation::from_persisted(&client.gql_queries["NotificationsDelete"])
                 .with_variables(serde_json::json!({"input": {"id": id}}))
         };

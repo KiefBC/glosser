@@ -6,6 +6,7 @@ use wiremock::{matchers::method, Mock, MockServer, Request, ResponseTemplate};
 
 fn client(server: &MockServer) -> TwitchClient {
     let mut c = TwitchClient::new("unused".into(), Settings::load());
+    c.settings.write().set_auto_claim(true);
     c.gql_endpoint = server.uri();
     let mut auth = c.auth_state.write();
     auth.user_id = Some(42);

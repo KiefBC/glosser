@@ -106,8 +106,7 @@ impl Inventory {
             .flat_map(|d| &d.campaigns)
             .filter(|campaign| {
                 !self.excluded.contains(&campaign.game)
-                    && (self.show_completed
-                        || campaign.drops.iter().any(|r| !r.claimed && r.required > 0))
+                    && (self.show_completed || campaign.has_pending_drops())
                     && self.filter.matches(campaign)
                     && (self.query.is_empty()
                         || campaign.name.to_lowercase().contains(&self.query)
@@ -238,6 +237,17 @@ mod tests {
                 "https://www.twitch.tv/drops/inventory"
             );
         }
+    }
+
+    #[test]
+    fn ready_reward_without_a_watch_target_stays_visible_for_manual_collection() {
+        let mut state = Inventory::default();
+        let mut data = snapshot();
+        let ready = &mut data.campaigns[1].drops[0];
+        ready.required = 0;
+        ready.claimable = true;
+        state.finish(Ok(data));
+        assert_eq!(state.selected.as_deref(), Some("B"));
     }
 
     #[test]

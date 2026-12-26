@@ -1,6 +1,32 @@
 use super::*;
+use crate::model::deadlines::DropTiming;
 
-fn reward_row(index: usize, drop: &Reward, art: &Artwork, live: bool) -> impl IntoElement {
+fn timing_summary(timings: &[DropTiming]) -> Option<String> {
+    let missed = timings.iter().filter(|t| t.out_of_time()).count();
+    if missed == 0 {
+        return None;
+    }
+    let reachable = timings
+        .iter()
+        .filter(|&&t| t == DropTiming::Reachable)
+        .count();
+    if reachable == 0 || timings.contains(&DropTiming::Unknown) {
+        let unit = if missed == 1 { "drop" } else { "drops" };
+        return Some(format!("Not enough time for {missed} {unit}"));
+    }
+    let remaining = reachable + missed;
+    Some(format!(
+        "Time for {reachable} of {remaining} remaining drops"
+    ))
+}
+
+fn reward_row(
+    index: usize,
+    drop: &Reward,
+    art: &Artwork,
+    live: bool,
+    timing: DropTiming,
+) -> impl IntoElement {
     let color = if live { MINT } else { reward_color(drop) };
     let time = if drop.required <= 0 {
         "Watch time unavailable".into()
@@ -44,7 +70,24 @@ fn reward_row(index: usize, drop: &Reward, art: &Artwork, live: bool) -> impl In
                 .min_w_0()
                 .gap(px(5.))
                 .when(live, |el| el.child(label("Now mining", 12., MINT)))
-                .child(label(drop.name.clone(), 14., TEXT).font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .justify_between()
+                        .child(
+                            label(drop.name.clone(), 14., TEXT).font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .when_some(timing.warning(), |el, warning| {
+                            el.child(
+                                row()
+                                    .gap_1()
+                                    .flex_none()
+                                    .child(icon(IconName::TriangleAlert, 13., GOLD))
+                                    .child(label(warning, 12., GOLD)),
+                            )
+                        }),
+                )
                 .when(
                     !drop.claimed && !drop.claimable && drop.required > 0,
                     |el| el.child(row().child(meter(drop))),
@@ -123,6 +166,7 @@ impl Glosser {
         };
         let now = chrono::Utc::now();
         let live = live_reward(campaign, current);
+        let timings = campaign.drop_timings(now, live);
         let rewards = campaign.drops.iter().map(|r| shown_reward(r, live));
         let claimed = rewards.clone().filter(|r| r.claimed).count();
         let ready = rewards
@@ -194,45 +238,45 @@ impl Glosser {
                         el.child(label(format!("{claimed} of {total} claimed"), 12., MUTED))
                     }),
             )
-            .when_some(campaign.time_warning(now, live), |el, warning| {
+            .when_some(timing_summary(&timings), |el, summary| {
                 el.child(
-                    column()
+                    label(summary, 13., GOLD)
+                        .id("drop-time-estimate")
                         .mt_2()
-                        .gap_1()
-                        .rounded(px(5.))
-                        .bg(rgb(ERROR_BG))
-                        .p_3()
-                        .child(
-                            row()
-                                .gap_2()
-                                .child(icon(IconName::TriangleAlert, 15., RED))
-                                .child(
-                                    label("Insufficient time", 13., RED)
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                ),
-                        )
-                        .child(label(warning, 12., TEXT)),
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Assumes continuous watching and claiming each drop as soon as it is ready.").build(window, cx)
+                        }),
                 )
             })
             .when(ready > 0, |el| {
                 el.child(
-                    label(
-                        format!("{ready} ready to claim in your Twitch inventory"),
-                        13.,
-                        GOLD,
-                    )
-                    .mt_2()
-                    .rounded(px(5.))
-                    .bg(rgb(WARNING_BG))
-                    .p_3(),
+                    row()
+                        .id("claim-inventory")
+                        .mt_2()
+                        .rounded(px(5.))
+                        .bg(rgb(WARNING_BG))
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .justify_between()
+                        .flex_wrap()
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(0x50392a)))
+                        .child(label(format!("{ready} ready to claim"), 13., GOLD))
+                        .child(
+                            row().gap_1()
+                                .child(label("Open Twitch inventory", 12., GOLD).font_weight(FontWeight::SEMIBOLD))
+                                .child(icon(IconName::ExternalLink, 13., GOLD)),
+                        )
+                        .on_click(|_, _, cx| cx.open_url(crate::model::INVENTORY_URL)),
                 )
             })
             .when(total == 0, |el| {
                 el.child(label("No drops are listed for this campaign.", 14., MUTED).mt_2())
             })
-            .children(rewards.enumerate().map(|(index, reward)| {
+            .children(rewards.zip(timings).enumerate().map(|(index, (reward, timing))| {
                 let watching = live.is_some_and(|r| r.id == reward.id);
-                reward_row(index, reward, &self.artwork, watching)
+                reward_row(index, reward, &self.artwork, watching, timing)
             }));
         panel
             .child(
@@ -245,5 +289,34 @@ impl Glosser {
                     .child(body),
             )
             .vertical_scrollbar(&self.detail_scroll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{timing_summary, DropTiming::*};
+    use chrono::Duration;
+
+    #[test]
+    fn estimate_counts_only_remaining_watch_time() {
+        let late = TooLate(Duration::minutes(30));
+        assert_eq!(
+            timing_summary(&[Complete, Reachable, Reachable, late, Blocked, Blocked]).as_deref(),
+            Some("Time for 2 of 5 remaining drops")
+        );
+        assert_eq!(timing_summary(&[Complete, Reachable, Unknown]), None);
+        assert_eq!(timing_summary(&[]), None);
+    }
+
+    #[test]
+    fn incomplete_data_does_not_count_as_a_missed_drop() {
+        assert_eq!(
+            timing_summary(&[Reachable, Unknown, Closed]).as_deref(),
+            Some("Not enough time for 1 drop")
+        );
+        assert_eq!(
+            timing_summary(&[Closed, Blocked]).as_deref(),
+            Some("Not enough time for 2 drops")
+        );
     }
 }

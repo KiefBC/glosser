@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{fs, io};
 
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
@@ -54,7 +54,11 @@ impl ImageCache {
         }
 
         let cache_db = cache_path.join("cache.json");
-        let mut hashes = Self::load_cache_db(&cache_db);
+        let mut hashes = if cache_path.is_symlink() || cache_db.is_symlink() {
+            HashMap::new()
+        } else {
+            Self::load_cache_db(&cache_db)
+        };
 
         // Cleanup expired entries
         let altered = Self::cleanup_expired(&mut hashes, &cache_path);
@@ -145,11 +149,21 @@ impl ImageCache {
         let cache_db = self.cache_path.join("cache.json");
         let hashes = self.hashes.lock();
         let content = serde_json::to_string_pretty(&*hashes)?;
-        fs::write(&cache_db, content)?;
+        self.write_file(&cache_db, content.as_bytes())?;
 
         *self.altered.get_mut() = false;
         info!("Saved image cache to {:?}", cache_db);
         Ok(())
+    }
+
+    // A skipped symlink must not become a write target when images are fetched again.
+    fn write_file(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        if self.cache_path.is_symlink() || path.is_symlink() {
+            return Err(io::Error::other(
+                "Cannot write image cache through a symlink",
+            ));
+        }
+        fs::write(path, data)
     }
 
     fn new_expires(&self) -> DateTime<Utc> {
@@ -174,7 +188,7 @@ impl ImageCache {
             if entry.expires > Utc::now() && Self::is_cache_file(&entry.hash) {
                 let path = self.cache_path.join(&entry.hash);
                 if path
-                    .metadata()
+                    .symlink_metadata()
                     .is_ok_and(|m| m.is_file() && (1..=LIMIT as u64).contains(&m.len()))
                 {
                     if let Some(hit) = self.hashes.lock().get_mut(url) {
@@ -207,7 +221,7 @@ impl ImageCache {
         }
         let hash = self.generate_hash(&bytes);
         let path = self.cache_path.join(&hash);
-        fs::write(&path, bytes)?;
+        self.write_file(&path, &bytes)?;
         self.hashes.lock().insert(
             url.to_owned(),
             ExpiringHash {
@@ -229,26 +243,38 @@ impl ImageCache {
     }
 
     pub fn clear(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let mut hashes = self.hashes.lock();
-        hashes.clear();
+        self.clear_images()?;
+        Ok(())
+    }
 
-        // Remove all files in cache directory
-        if let Ok(entries) = fs::read_dir(&self.cache_path) {
-            for entry in entries.flatten() {
-                if let Some(filename) = entry.file_name().to_str() {
-                    if Self::is_cache_file(filename) {
-                        let file_path = entry.path();
-                        if let Err(e) = fs::remove_file(file_path) {
-                            debug!("Failed to remove cache file: {}", e);
-                        }
-                    }
+    /// Remove cached artwork and its index, returning the number of image files removed.
+    pub fn clear_images(&mut self) -> io::Result<usize> {
+        self.hashes.lock().clear();
+        *self.altered.get_mut() = false;
+
+        // Never follow a cache directory symlink or trust paths from the JSON index.
+        match self.cache_path.symlink_metadata() {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(err),
+            Ok(meta) if !meta.is_dir() => {
+                return Err(io::Error::other("Expected an image cache directory"));
+            }
+            _ => {}
+        }
+
+        let mut removed = 0;
+        for entry in fs::read_dir(&self.cache_path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let image = name.to_str().is_some_and(Self::is_cache_file);
+            if (image || name == "cache.json") && entry.file_type()?.is_file() {
+                fs::remove_file(entry.path())?;
+                if image {
+                    removed += 1;
                 }
             }
         }
-
-        *self.altered.get_mut() = true;
-        info!("Cleared image cache");
-        Ok(())
+        Ok(removed)
     }
 
     pub fn stats(&self) -> (usize, usize) {
@@ -259,11 +285,8 @@ impl ImageCache {
                 entries
                     .flatten()
                     .filter(|entry| {
-                        entry
-                            .file_name()
-                            .to_str()
-                            .map(|name| name.ends_with(".png"))
-                            .unwrap_or(false)
+                        entry.file_name().to_str().is_some_and(Self::is_cache_file)
+                            && entry.file_type().is_ok_and(|kind| kind.is_file())
                     })
                     .count()
             })
@@ -275,6 +298,80 @@ impl ImageCache {
 mod tests {
     use super::*;
     use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn clear_removes_indexed_and_orphaned_images_only() {
+        let dir = std::env::temp_dir().join(format!("glosser-art-{}", rand::random::<u64>()));
+        let mut cache = ImageCache::open(dir.clone());
+        let indexed = cache.generate_hash(b"indexed");
+        let orphan = cache.generate_hash(b"orphan");
+        for name in [&indexed, &orphan] {
+            fs::write(dir.join(name), b"image").unwrap();
+        }
+        let keep = ["unrelated.png", "cookies", "settings.json"];
+        for name in keep {
+            fs::write(dir.join(name), b"keep").unwrap();
+        }
+        let subdir = dir.join(cache.generate_hash(b"folder"));
+        fs::create_dir(&subdir).unwrap();
+        let mut hashes = cache.hashes.lock();
+        for hash in [indexed.clone(), "../settings.json".to_string()] {
+            hashes.insert(
+                hash.clone(),
+                ExpiringHash {
+                    hash,
+                    expires: cache.new_expires(),
+                },
+            );
+        }
+        drop(hashes);
+        cache.save(true).unwrap();
+        assert_eq!(cache.stats(), (2, 2));
+        assert_eq!(cache.clear_images().unwrap(), 2);
+        cache.save(false).unwrap();
+        assert!(!dir.join("cache.json").exists());
+        assert!(!dir.join(indexed).exists());
+        assert!(!dir.join(orphan).exists());
+        assert_eq!(cache.stats(), (0, 0));
+        assert_eq!(cache.clear_images().unwrap(), 0);
+        assert_eq!(ImageCache::open(dir.clone()).stats(), (0, 0));
+        for name in keep {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep");
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(subdir).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert_eq!(cache.clear_images().unwrap(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_never_traverses_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("glosser-art-{}", rand::random::<u64>()));
+        let root = dir.join("cache");
+        let mut cache = ImageCache::open(root.clone());
+        let image = cache.generate_hash(b"elsewhere");
+        let target = dir.join(&image);
+        fs::write(&target, b"keep").unwrap();
+        let link = root.join(&image);
+        symlink(&target, &link).unwrap();
+        symlink(&target, root.join("cache.json")).unwrap();
+        assert_eq!(cache.clear_images().unwrap(), 0);
+        assert!(link.is_symlink());
+        assert!(cache.save(true).is_err());
+        assert!(cache.write_file(&link, b"changed").is_err());
+        fs::remove_file(root.join("cache.json")).unwrap();
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(&root).unwrap();
+        symlink(&dir, &root).unwrap();
+        assert!(cache.clear_images().is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"keep");
+        fs::remove_file(root).unwrap();
+        fs::remove_file(target).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn artwork_survives_reopening_and_rejects_redirects_and_oversized_files() {

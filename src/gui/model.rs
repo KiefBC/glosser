@@ -13,6 +13,8 @@ use twitch_miner::{
     utils::{create_nonce, CHARS_HEX_LOWER},
 };
 
+pub const INVENTORY_URL: &str = "https://www.twitch.tv/drops/inventory";
+
 #[derive(Clone, Debug)]
 pub struct Dashboard {
     pub campaigns: Vec<Campaign>,
@@ -135,9 +137,7 @@ impl Dashboard {
                     .values()
                     .map(|drop| Reward::from_drop(drop, campaign.ends_at))
                     .collect();
-                drops.sort_unstable_by(|a, b| {
-                    a.required.cmp(&b.required).then_with(|| a.id.cmp(&b.id))
-                });
+                order_drops(&mut drops);
                 Campaign {
                     id: campaign.id.clone(),
                     name: campaign.name.clone(),
@@ -159,6 +159,24 @@ impl Dashboard {
     }
 }
 
+fn order_drops(drops: &mut [Reward]) {
+    drops.sort_unstable_by(|a, b| a.required.cmp(&b.required).then_with(|| a.id.cmp(&b.id)));
+    // Keep the shortest available reward first, but show its prerequisites above it.
+    for index in 0..drops.len() {
+        let pending = &mut drops[index..];
+        let Some(next) = pending.iter().position(|drop| {
+            !drop
+                .prerequisites
+                .iter()
+                .any(|id| pending.iter().any(|r| r.id == *id))
+        }) else {
+            // Preserve the deterministic order of any cyclic dependencies.
+            break;
+        };
+        pending[..=next].rotate_right(1);
+    }
+}
+
 fn artwork_url(value: &str) -> Option<String> {
     let value = value.replace("{width}", "216").replace("{height}", "288");
     let url = url::Url::parse(&value).ok()?;
@@ -174,6 +192,12 @@ fn artwork_url(value: &str) -> Option<String> {
 }
 
 impl Campaign {
+    pub fn has_pending_drops(&self) -> bool {
+        self.drops
+            .iter()
+            .any(|r| !r.claimed && (r.required > 0 || r.claimable))
+    }
+
     pub fn account_link(&self) -> Option<url::Url> {
         if self.linked {
             return None;
@@ -192,7 +216,7 @@ impl Campaign {
                             && !domain.ends_with(".local")
                     })
             })
-            .or_else(|| url::Url::parse("https://www.twitch.tv/drops/inventory").ok())
+            .or_else(|| url::Url::parse(INVENTORY_URL).ok())
     }
 }
 
@@ -240,6 +264,27 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use wiremock::{matchers::method, Mock, MockServer, Request, ResponseTemplate};
+
+    #[test]
+    fn shorter_dependent_drops_follow_their_prerequisites() {
+        let reward = |id: &str, required, prerequisite: Option<&str>| Reward {
+            id: id.into(),
+            required,
+            prerequisites: prerequisite.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        };
+        let mut drops = [
+            reward("last", 5, Some("second")),
+            reward("independent", 10, None),
+            reward("second", 15, Some("first")),
+            reward("first", 30, None),
+        ];
+        order_drops(&mut drops);
+        assert_eq!(
+            drops.each_ref().map(|r| r.id.as_str()),
+            ["independent", "first", "second", "last"]
+        );
+    }
 
     #[test]
     fn artwork_only_uses_twitch_https_hosts() {

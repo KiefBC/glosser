@@ -54,10 +54,9 @@ pub(in crate::core) async fn watching(twitch: &ClientRef) -> Channel {
 }
 
 fn client() -> ClientRef {
-    Arc::new(Mutex::new(TwitchClient::new(
-        "unused".into(),
-        Settings::load(),
-    )))
+    let mut settings = Settings::load();
+    settings.set_auto_claim(true);
+    Arc::new(Mutex::new(TwitchClient::new("unused".into(), settings)))
 }
 
 fn authenticate(c: &TwitchClient) {
@@ -225,6 +224,105 @@ async fn reload_for_claims(twitch: &ClientRef, c: &mut TwitchClient) {
 
 fn claim_event() -> Value {
     json!({"type":"drop-claim","data":{"drop_id":"expected","drop_instance_id":"instance"}})
+}
+
+#[tokio::test]
+async fn manual_collection_keeps_the_instance_until_auto_claim_is_enabled() {
+    let twitch = client();
+    watching(&twitch).await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "data":{"claimDropRewards":{"status":"ELIGIBLE_FOR_ALL"}}
+        }])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut claims = {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.settings.write().set_auto_claim(false);
+        c.settings.write().set_exclude(["game".to_owned()].into());
+        c.change_state(State::Restart);
+        c.subscribe_claims()
+    };
+    for _ in 0..2 {
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            TwitchClient::process_drops(&twitch, 42, &claim_event()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    {
+        let c = twitch.lock().await;
+        let campaign = &c.inventory[0];
+        assert_minutes(&c, "expected", 15, 0);
+        assert!(c.drops["expected"].base.can_claim(campaign.ends_at));
+        assert!(!c.drops["expected"].can_earn(&campaign.timed_drops));
+        assert!(c.drops["other"].can_earn(&campaign.timed_drops));
+        assert_eq!(c.state(), State::Restart);
+        c.change_state(State::GamesUpdate);
+    }
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(claims.try_recv().is_err());
+    {
+        let mut c = twitch.lock().await;
+        assert!(!c.drops["expected"].base.is_claimed);
+        assert!(c.pending_claims.lock().is_empty());
+        assert!(c.attempted_instances.is_empty());
+        assert!(c.prepare_claim("expected", None).is_none());
+        c.settings.write().set_auto_claim(true);
+        c.change_state(State::GamesUpdate);
+    }
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    assert!(twitch.lock().await.drops["expected"].base.is_claimed);
+    assert_eq!(claims.try_recv().unwrap().claimed, 1);
+    assert!(claims.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn manual_collection_waits_for_claim_before_unlocking_dependent_drops() {
+    let twitch = client();
+    watching(&twitch).await;
+    let server = MockServer::start().await;
+    {
+        let mut c = twitch.lock().await;
+        c.gql_endpoint = server.uri();
+        c.settings.write().set_auto_claim(false);
+        c.settings.write().set_priority(vec!["game".into()]);
+        c.settings.write().set_exclude(Default::default());
+        c.inventory[0]
+            .timed_drops
+            .get_mut("other")
+            .unwrap()
+            .base
+            .precondition_drops
+            .push("expected".into());
+        c.change_state(State::Restart);
+    }
+    TwitchClient::process_drops(&twitch, 42, &claim_event())
+        .await
+        .unwrap();
+    assert_eq!(twitch.lock().await.state(), State::GamesUpdate);
+    TwitchClient::advance_to_wait(&twitch).await.unwrap();
+    {
+        let c = twitch.lock().await;
+        assert_eq!(c.state(), State::Idle);
+        assert!(c.wanted_games.is_empty());
+        assert!(!c.inventory[0].can_earn(None));
+        assert!(!c.drops["expected"].base.is_claimed);
+    }
+    let notification = json!({"type":"create-notification","data":{"notification":{
+        "type":"user_drop_reward_reminder_notification","id":"reminder"
+    }}});
+    TwitchClient::process_notifications(&twitch, &notification)
+        .await
+        .unwrap();
+    assert_eq!(twitch.lock().await.state(), State::InventoryFetch);
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -673,6 +771,23 @@ async fn reported_progress_is_clamped_and_uses_the_inventory_goal() {
     assert_eq!(c.drop_progress.read()["other"].required_minutes, 30);
     assert_minutes(&c, "expected", 15, 0);
     assert_minutes(&c, "other", 20, 0);
+}
+
+#[tokio::test]
+async fn live_progress_cannot_advance_a_locked_drop() {
+    let twitch = client();
+    watching(&twitch).await;
+    twitch.lock().await.inventory[0]
+        .timed_drops
+        .get_mut("other")
+        .unwrap()
+        .base
+        .precondition_drops
+        .push("expected".into());
+    progress(&twitch, "expected", 12).await;
+    let c = twitch.lock().await;
+    assert_minutes(&c, "expected", 12, 0);
+    assert_minutes(&c, "other", 0, 0);
 }
 
 #[tokio::test]

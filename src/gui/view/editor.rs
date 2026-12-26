@@ -76,6 +76,24 @@ fn heading(title: impl Into<SharedString>) -> Div {
     row().flex_none().mt_2().child(display(title, 16.))
 }
 
+fn secondary_button(id: &'static str, title: &'static str, enabled: bool) -> gpui::Stateful<Div> {
+    row()
+        .id(id)
+        .flex_none()
+        .h(px(34.))
+        .px_4()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(TRACK))
+        .bg(rgb(SURFACE))
+        .when(enabled, |el| {
+            el.cursor_pointer().hover(|el| el.bg(rgb(LINE)))
+        })
+        .child(
+            label(title, 13., if enabled { TEXT } else { MUTED }).font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
 fn toggle(
     title: &'static str,
     hint: &'static str,
@@ -105,9 +123,64 @@ fn toggle(
 }
 
 impl Glosser {
+    fn image_cache(&self, cx: &Context<Self>) -> Div {
+        let busy = self.artwork.clearing();
+        row()
+            .flex_none()
+            .gap_3()
+            .py_2()
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label("Campaign artwork", 14., TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .child(label(
+                        "Clears downloaded covers and drop images immediately. They reload as needed.",
+                        12.,
+                        MUTED,
+                    ))
+                    .when_some(self.artwork.clear_message(), |el, message| {
+                        el.child(label(message, 12., TEXT).mt_1())
+                    }),
+            )
+            .child(
+                secondary_button("clear-image-cache", if busy { "Clearing…" } else { "Clear image cache" }, !busy)
+                    .when(!busy, |el| el.on_click(cx.listener(|this, _, _, cx| {
+                        this.artwork.clear();
+                        cx.notify();
+                    }))),
+            )
+    }
+
     fn general(&self, settings: &Settings, cx: &Context<Self>) -> Div {
         let quality = settings.connection_quality().clamp(1, 6);
-        let general = column().gap_2().flex_none();
+        let general = column()
+            .gap_2()
+            .flex_none()
+            .child(heading("Mining"))
+            .child(toggle(
+                "Auto-claim drops",
+                "When off, claim rewards in your Twitch inventory to unlock the next drop.",
+                settings.auto_claim(),
+                cx,
+                Settings::set_auto_claim,
+            ))
+            .child(toggle(
+                "Badge and emote drops",
+                "Include these rewards for linked games.",
+                settings.enable_badges_emotes(),
+                cx,
+                Settings::set_enable_badges_emotes,
+            ))
+            .child(toggle(
+                "Check stream eligibility",
+                "Check each channel for available drops. Finding a stream may take longer.",
+                settings.available_drops_check(),
+                cx,
+                Settings::set_available_drops_check,
+            ))
+            .child(heading("Storage"))
+            .child(self.image_cache(cx));
         #[cfg(target_os = "macos")]
         let general = general
             .child(heading("Menu bar and notifications"))
@@ -166,9 +239,6 @@ impl Glosser {
                     )),
             );
         general
-            .child(heading("Mining"))
-            .child(toggle("Badge and emote drops","Include these rewards for linked games.", settings.enable_badges_emotes(),cx, Settings::set_enable_badges_emotes))
-            .child(toggle("Check stream eligibility","Check each channel for available drops. Finding a stream may take longer.",settings.available_drops_check(),cx,Settings::set_available_drops_check))
             .child(heading("Network"))
             .child(row().gap_2().child(label(format!("HTTP timeout  ·  {} seconds",quality*10), 14.,TEXT).flex_1())
                 .children((1..=6).map(|level| action(format!("quality-{level}"),["10s","20s","30s","40s","50s","60s"][level as usize - 1],level==quality,cx, move |s|s.set_connection_quality(level)))))
@@ -298,6 +368,13 @@ impl Glosser {
                         }))
                 }),
             );
+        let cancel = secondary_button("cancel-edit", "Cancel", true).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.editor = None;
+                this.focus.focus(window);
+                cx.notify();
+            },
+        ));
         let form = column()
             .flex_1()
             .min_w_0()
@@ -339,21 +416,11 @@ impl Glosser {
                         )
                         .flex_1(),
                     )
-                    .child(
-                        label("Cancel", 13., MUTED)
-                            .id("cancel-edit")
-                            .cursor_pointer()
-                            .px_3()
-                            .py_2()
-                            .hover(|el| el.text_color(rgb(TEXT)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.editor = None;
-                                cx.notify();
-                            })),
-                    )
+                    .child(cancel)
                     .child(
                         label("Save & apply", 13., INK)
                             .id("save-settings")
+                            .flex_none()
                             .rounded_md()
                             .px_4()
                             .py_2()

@@ -32,7 +32,7 @@ fn reveal_current(inventory: &mut Inventory, id: &str) {
     else {
         return;
     };
-    let completed = !campaign.drops.iter().any(|r| !r.claimed && r.required > 0);
+    let completed = !campaign.has_pending_drops();
     inventory.search("");
     inventory.change_filter(Filter::All);
     if completed {
@@ -145,8 +145,9 @@ impl Glosser {
     ) -> impl IntoElement {
         let reward = &live.reward;
         let now = chrono::Utc::now();
-        let countdown = campaign.and_then(|c| c.countdown(now).map(|time| (c, time)));
-        let warning = campaign.and_then(|c| c.time_warning(now, Some(reward)));
+        let countdown =
+            campaign.and_then(|c| c.countdown_until(now, reward.ends_at).map(|time| (c, time)));
+        let warning = campaign.and_then(|c| c.live_time_warning(now, reward));
         let mut tooltip = format!("{} · {}", reward.name, reward.watch_time());
         if let Some(message) = &warning {
             tooltip.push('\n');
@@ -328,7 +329,15 @@ impl Glosser {
                     .items_center()
                     .gap_1p5()
                     .child(toggle)
-                    .child(label("Auto-claim on", 12., MUTED)),
+                    .child(label(
+                        if self.settings.auto_claim() {
+                            "Auto-claim on"
+                        } else {
+                            "Auto-claim off"
+                        },
+                        12.,
+                        MUTED,
+                    )),
             )
     }
 

@@ -18,11 +18,17 @@ pub struct SettingsFile {
     pub autostart_tray: bool,
     pub connection_quality: u8,
     pub tray_notifications: bool,
+    #[serde(default = "default_auto_claim")]
+    pub auto_claim: bool,
     #[serde(default)]
     pub background_mining: bool,
     pub enable_badges_emotes: bool,
     pub available_drops_check: bool,
     pub priority_mode: PriorityMode,
+}
+
+fn default_auto_claim() -> bool {
+    true
 }
 
 impl Default for SettingsFile {
@@ -36,6 +42,7 @@ impl Default for SettingsFile {
             autostart_tray: false,
             connection_quality: 1,
             tray_notifications: true,
+            auto_claim: default_auto_claim(),
             background_mining: false,
             enable_badges_emotes: false,
             available_drops_check: false,
@@ -206,6 +213,10 @@ impl Settings {
         self.settings.tray_notifications
     }
 
+    pub fn auto_claim(&self) -> bool {
+        self.settings.auto_claim
+    }
+
     pub fn enable_badges_emotes(&self) -> bool {
         self.settings.enable_badges_emotes
     }
@@ -256,6 +267,11 @@ impl Settings {
 
     pub fn set_tray_notifications(&mut self, tray_notifications: bool) {
         self.settings.tray_notifications = tray_notifications;
+        self.alter();
+    }
+
+    pub fn set_auto_claim(&mut self, auto_claim: bool) {
+        self.settings.auto_claim = auto_claim;
         self.alter();
     }
 
@@ -324,5 +340,26 @@ impl Settings {
     pub fn remove_from_priority(&mut self, channel: &str) {
         self.settings.priority.retain(|c| c != channel);
         self.alter();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_claim_defaults_on_for_new_and_existing_users_and_persists_opt_out() {
+        let defaults = SettingsFile::default();
+        assert!(defaults.auto_claim);
+        let mut legacy = serde_json::to_value(defaults).unwrap();
+        legacy.as_object_mut().unwrap().remove("auto_claim");
+        legacy["connection_quality"] = serde_json::json!(3);
+        let mut settings: SettingsFile = serde_json::from_value(legacy).unwrap();
+        assert!(settings.auto_claim);
+        assert_eq!(settings.connection_quality, 3);
+        settings.auto_claim = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored: SettingsFile = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.auto_claim);
     }
 }

@@ -31,6 +31,7 @@ async fn fixture() -> (
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = TwitchClient::new("unused".into(), Settings::load());
+    client.settings.write().set_auto_claim(true);
     client.auth_state.write().access_token = Some("test-token".into());
     client.auth_state.write().user_id = Some(42);
     let pool = client.websocket.clone();
