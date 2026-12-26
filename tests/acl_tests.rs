@@ -605,7 +605,11 @@ async fn usher_session(server: &MockServer) -> reqwest::Client {
     let host = "usher.ttvnw.net";
     let key = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
     let cert = key.cert.der();
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    #[expect(
+        deprecated,
+        reason = "This loopback fixture tests HTTP playback and needs no post-quantum key exchange"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
