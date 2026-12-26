@@ -1630,22 +1630,18 @@ impl TwitchClient {
 
     /// Check whether this live channel can earn progress on an eligible campaign.
     pub fn can_watch(&self, channel: &crate::core::channel::Channel) -> bool {
-        // exit early if stream is offline
-        if !channel.online() {
-            return false;
-        }
-        
-        // Check if any campaign can earn this channel
+        let Some(stream) = &channel.stream else { return false };
+        let wanted_game_id = {
+            let stream = stream.read();
+            stream.game.as_ref()
+                .filter(|game| stream.drops_enabled && self.wanted_games.contains(game))
+                .map(|game| game.id)
+        };
+
+        // Check the stream once, then evaluate allowlists and drops only for matching campaigns.
         self.inventory.iter().any(|campaign| {
-            campaign.can_earn_channel(channel, false)
-                && (
-                    // limit watching to the games the user wants
-                    (channel.game().is_some()
-                        && channel.drops_enabled()
-                        && channel.game().map(|g| self.wanted_games.contains(&g)).unwrap_or(false))
-                    // or the campaign can be earned anywhere (special game)
-                    || campaign.game.is_special()
-                )
+            (campaign.game.is_special() || wanted_game_id == Some(campaign.game.id))
+                && campaign.can_earn_channel(channel, true)
         })
     }
 
