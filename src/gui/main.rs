@@ -126,7 +126,7 @@ impl Glosser {
                 .await;
             if this
                 .update(cx, |this, cx| {
-                    if this.inventory.snapshot.is_some() {
+                    if this.inventory.snapshot().is_some() {
                         let selected = this.inventory.selected.clone();
                         if this.inventory.tick(chrono::Utc::now()) {
                             if selected != this.inventory.selected {

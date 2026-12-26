@@ -26,8 +26,7 @@ fn playback(active: bool, color: u32) -> impl IntoElement {
 
 fn reveal_current(inventory: &mut Inventory, id: &str) {
     let Some(campaign) = inventory
-        .snapshot
-        .as_ref()
+        .snapshot()
         .and_then(|snapshot| snapshot.campaigns.iter().find(|campaign| campaign.id == id))
     else {
         return;
@@ -75,8 +74,7 @@ impl Glosser {
         let id = live.campaign_id.clone();
         let campaign = self
             .inventory
-            .snapshot
-            .as_ref()
+            .snapshot()
             .and_then(|snapshot| snapshot.campaigns.iter().find(|campaign| campaign.id == id));
         let can_reveal = self.editor.is_none()
             && campaign.is_some_and(|campaign| !self.settings.is_excluded(&campaign.game));
@@ -206,7 +204,7 @@ impl Glosser {
             Miner::Stopped => {
                 let hint = if self.inventory.loading {
                     "Checking linked accounts…"
-                } else if self.inventory.snapshot.is_none() {
+                } else if self.inventory.snapshot().is_none() {
                     "Load inventory to start mining."
                 } else if let Some(reason) = validation {
                     reason
@@ -250,7 +248,7 @@ impl Glosser {
                     )
                     .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
             )
-            .when_some(self.inventory.snapshot.as_ref(), |el, snapshot| {
+            .when_some(self.inventory.snapshot(), |el, snapshot| {
                 let linked = snapshot
                     .campaigns
                     .iter()
@@ -352,8 +350,7 @@ impl Glosser {
         let count = online_count(&self.monitor.channels);
         let updated = self
             .inventory
-            .snapshot
-            .as_ref()
+            .snapshot()
             .map_or("—", |s| s.updated_at.as_str());
         let refresh = if self.inventory.error.is_some() {
             "Retry"
@@ -493,12 +490,12 @@ mod tests {
         assert_eq!(inventory.selected.as_deref(), Some("other"));
         reveal_current(&mut inventory, "active");
         assert_eq!(inventory.selected.as_deref(), Some("active"));
-        assert_eq!(inventory.filter, Filter::All);
-        assert!(!inventory.show_completed);
+        assert_eq!(inventory.filter(), Filter::All);
+        assert!(!inventory.show_completed());
         inventory.set_exclusions(&["Same game".into()].into());
         reveal_current(&mut inventory, "active");
         assert_eq!(inventory.selected.as_deref(), Some("other"));
-        assert!(!inventory.show_completed);
+        assert!(!inventory.show_completed());
     }
 
     #[test]

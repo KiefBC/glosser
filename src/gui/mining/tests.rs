@@ -262,13 +262,15 @@ async fn state_changes_do_not_redate_inventory_or_replace_the_filtered_list() {
         &mut inventory,
         timeout(LIMIT, events.recv()).await.unwrap().unwrap(),
     );
-    inventory.snapshot.as_mut().unwrap().updated_at = "earlier".into();
+    let mut earlier = inventory.snapshot().unwrap().clone();
+    earlier.updated_at = "earlier".into();
+    inventory.finish(Ok(earlier));
     twitch.lock().await.change_state(State::InventoryFetch);
     miner.apply(
         &mut inventory,
         timeout(LIMIT, events.recv()).await.unwrap().unwrap(),
     );
-    assert_eq!(inventory.snapshot.as_ref().unwrap().updated_at, "earlier");
+    assert_eq!(inventory.snapshot().unwrap().updated_at, "earlier");
     assert!(inventory.loading);
     miner.stop();
     timeout(LIMIT, observer).await.unwrap().unwrap();
@@ -308,7 +310,10 @@ async fn priority_only_requires_a_linked_ranked_game_independent_of_search() {
         .unwrap()
         .priority()
         .is_empty());
-    inventory.snapshot.as_mut().unwrap().campaigns.clear();
+    inventory.finish(Ok(Dashboard {
+        campaigns: Vec::new(),
+        updated_at: String::new(),
+    }));
     assert!(session_settings(automatic, &inventory).is_err());
     release(&client).await;
 }
