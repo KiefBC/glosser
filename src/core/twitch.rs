@@ -1811,6 +1811,50 @@ impl TwitchClient {
         self.watching_restart.notify_waiters();
     }
 
+    fn update_wanted_games(&mut self) {
+        use crate::constants::PriorityMode;
+
+        let (exclude, priority, mode) = {
+            let settings = self.settings.read();
+            (
+                settings.exclude().clone(),
+                settings.priority().to_vec(),
+                settings.priority_mode(),
+            )
+        };
+        // Rank references to avoid copying drops and allowlists or reordering the inventory.
+        let mut campaigns: Vec<_> = self.inventory.iter().collect();
+        match mode {
+            PriorityMode::EndingSoonest => campaigns.sort_by_key(|c| c.ends_at),
+            PriorityMode::LowAvblFirst => campaigns.sort_by(|a, b| {
+                a.availability()
+                    .partial_cmp(&b.availability())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            PriorityMode::PriorityOnly => {}
+        }
+        // The stable sort keeps urgency order among games with equal priority.
+        campaigns.sort_by_key(|c| {
+            priority
+                .iter()
+                .position(|p| p.eq_ignore_ascii_case(&c.game.name))
+                .unwrap_or(usize::MAX)
+        });
+
+        self.wanted_games.clear();
+        let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
+        for campaign in campaigns {
+            let game = &campaign.game;
+            if !exclude.contains(&game.name)
+                && (mode != PriorityMode::PriorityOnly || priority.contains(&game.name))
+                && !self.wanted_games.contains(game)
+                && campaign.can_earn_within(next_hour)
+            {
+                self.wanted_games.push(game.clone());
+            }
+        }
+    }
+
     fn channel_rank(&self, channel: &Channel) -> (i64, Reverse<bool>, Reverse<i64>) {
         (
             self.get_priority(channel),
@@ -1987,74 +2031,7 @@ impl TwitchClient {
                         continue;
                     }
 
-                    // Sort by campaign urgency before applying the stable game ranking.
-                    let mut sorted_campaigns: Vec<crate::core::inventory::DropsCampaign> = client.inventory.clone();
-                    let priority_only = {
-                        let priority_mode = client.settings.read().priority_mode();
-                        priority_mode == crate::constants::PriorityMode::PriorityOnly
-                    };
-                    if !priority_only {
-                        let priority_mode = client.settings.read().priority_mode();
-                        match priority_mode {
-                            crate::constants::PriorityMode::EndingSoonest => {
-                                sorted_campaigns.sort_by_key(|c| c.ends_at);
-                            }
-                            crate::constants::PriorityMode::LowAvblFirst => {
-                                sorted_campaigns.sort_by(|a, b| {
-                                    let av = a.availability();
-                                    let bv = b.availability();
-                                    av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                    // Secondary sort: priority games first, non-priority last
-                    let priority: Vec<String> = {
-                        let settings_guard = client.settings.read();
-                        settings_guard.priority().to_vec()
-                    };
-                    {
-                        let max_int = i64::MAX;
-                        sorted_campaigns.sort_by_key(|c| {
-                            priority
-                                .iter()
-                                .position(|p| p.eq_ignore_ascii_case(&c.game.name))
-                                .map(|pos| pos as i64)
-                                .unwrap_or(max_int)
-                        });
-                    }
-
-                    // Figure out which games we want
-                    client.wanted_games.clear();
-
-                    // Get settings (exclude, priority, priority_mode)
-                    let (exclude, priority, priority_mode) = {
-                        let settings = client.settings.read();
-                        (
-                            settings.exclude().clone(),
-                            settings.priority().to_vec(),
-                            settings.priority_mode(),
-                        )
-                    };
-
-                    let priority_only = priority_mode == crate::constants::PriorityMode::PriorityOnly;
-
-                    let next_hour = chrono::Utc::now() + chrono::Duration::hours(1);
-                    for campaign in &sorted_campaigns {
-                        let game = campaign.game.clone();
-                        let not_excluded = !exclude.contains(&game.name);
-                        let in_priority = !priority_only || priority.contains(&game.name);
-
-                        if not_excluded
-                            && in_priority
-                            && !client.wanted_games.contains(&game)
-                            && campaign.can_earn_within(next_hour)
-                        {
-                            client.wanted_games.push(game);
-                        }
-                    }
-
+                    client.update_wanted_games();
                     info!("Found {} wanted games", client.wanted_games.len());
 
                     // Set full cleanup flag for the next ChannelsCleanup pass

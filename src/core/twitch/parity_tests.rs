@@ -127,6 +127,37 @@ async fn fallback_does_not_pick_a_popular_ineligible_stream() {
     );
 }
 
+#[test]
+fn game_ranking_keeps_the_first_matching_campaign_without_reordering_inventory() {
+    let twitch = client();
+    let mut c = twitch.try_lock().unwrap();
+    c.settings.write().set_priority(vec!["PINNED".into()]);
+    let now = chrono::Utc::now();
+    for (id, name, hours) in [
+        (1, "later", 3),
+        (2, "same deadline", 1),
+        (1, "earlier", 1),
+        (3, "pinned", 4),
+    ] {
+        let mut data = drop_tests::campaign_data();
+        data["id"] = json!(name);
+        data["game"] = json!({"id":id,"displayName":name});
+        data["endAt"] = json!(now + chrono::Duration::hours(hours));
+        c.inventory
+            .push(DropsCampaign::new(twitch.clone(), &data, HashMap::new()).unwrap());
+    }
+    c.update_wanted_games();
+    let names = c
+        .wanted_games
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["pinned", "same deadline", "earlier"]);
+    assert_eq!(c.inventory[0].id, "later");
+    assert_eq!(c.inventory.len(), 4);
+    c.clear_inventory();
+}
+
 #[tokio::test]
 async fn games_update_excludes_finished_unlinked_and_later_campaigns() {
     let twitch = client();
