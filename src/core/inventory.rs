@@ -486,7 +486,8 @@ pub struct DropsCampaign {
     pub valid: bool,
     pub allowed_channels: Vec<AclChannel>,
     pub timed_drops: HashMap<String, TimedDrop>,
-    pub claimed_benefits: HashMap<String, DateTime<Utc>>,
+    /// Account-wide history shared by all campaigns in this inventory snapshot.
+    pub claimed_benefits: Arc<HashMap<String, DateTime<Utc>>>,
 }
 
 impl DropsCampaign {
@@ -494,6 +495,14 @@ impl DropsCampaign {
         twitch: Arc<Mutex<TwitchClient>>,
         data: &Value,
         claimed_benefits: HashMap<String, DateTime<Utc>>,
+    ) -> Result<Self> {
+        Self::with_claimed_benefits(twitch, data, Arc::new(claimed_benefits))
+    }
+
+    pub(super) fn with_claimed_benefits(
+        twitch: Arc<Mutex<TwitchClient>>,
+        data: &Value,
+        claimed_benefits: Arc<HashMap<String, DateTime<Utc>>>,
     ) -> Result<Self> {
         let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let name = data.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();

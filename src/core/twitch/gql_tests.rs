@@ -488,3 +488,53 @@ async fn refresh_merges_concurrent_progress_without_losing_fresh_metadata() {
     assert_eq!(c.drops["other"].real_current_minutes, 6);
     TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
 }
+
+#[tokio::test]
+async fn refresh_shares_claim_history_but_respects_explicit_drop_state() {
+    let server = MockServer::start().await;
+    let campaigns = ["a", "b"].map(|id| {
+        let mut campaign = drop_tests::campaign_data();
+        campaign["id"] = json!(id);
+        let drops = campaign["timeBasedDrops"].as_array_mut().unwrap();
+        for drop in drops.iter_mut() {
+            drop["id"] = json!(format!("{id}-{}", drop["id"].as_str().unwrap()));
+            drop["benefitEdges"][0]["benefit"]["id"] = json!("reward");
+        }
+        drops[0].as_object_mut().unwrap().remove("self");
+        drops[1]["self"]["isClaimed"] = json!(false);
+        campaign
+    });
+    let inventory = json!({
+        "gameEventDrops": [{"id":"reward","lastAwardedAt":chrono::Utc::now()}],
+        "dropCampaignsInProgress": campaigns,
+    });
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            let user = if req.body_json::<Value>().unwrap()[0]["operationName"] == "Inventory" {
+                json!({"inventory": inventory})
+            } else {
+                json!({"dropCampaigns": []})
+            };
+            ResponseTemplate::new(200).set_body_json(json!([{"data":{"currentUser":user}}]))
+        })
+        .mount(&server)
+        .await;
+    let twitch = Arc::new(Mutex::new(client(&server)));
+    twitch.lock().await.set_self_arc(twitch.clone()).await;
+    TwitchClient::refresh_inventory(&twitch).await.unwrap();
+    let mut c = twitch.lock().await;
+    assert_eq!(c.inventory.len(), 2);
+    let history = &c.inventory[0].claimed_benefits;
+    for campaign in c.inventory.iter().chain(c.campaigns.values()) {
+        assert!(Arc::ptr_eq(history, &campaign.claimed_benefits));
+        assert_eq!(campaign.claimed_drops(), 1);
+        assert!(
+            campaign.timed_drops[&format!("{}-expected", campaign.id)]
+                .base
+                .is_claimed
+        );
+    }
+    TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
+    c.clear_inventory();
+    c.self_arc.write().await.take();
+}
