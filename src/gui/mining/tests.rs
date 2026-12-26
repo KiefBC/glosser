@@ -537,20 +537,28 @@ async fn one_notice_for_a_confirmed_claim_despite_repeated_events() {
     });
     let message =
         json!({"type":"drop-claim","data":{"drop_id":"reward","drop_instance_id":"instance"}});
-    for _ in 0..2 {
-        TwitchClient::process_drops(&twitch, 42, &message)
-            .await
-            .unwrap();
-    }
-    let claim = timeout(LIMIT, async {
+    let handler = TwitchClient::process_drops(&twitch, 42, &message);
+    tokio::pin!(handler);
+    let notice = async {
         loop {
             if let Event::Claimed(claim) = events.recv().await.unwrap() {
                 break claim;
             }
         }
-    })
-    .await
-    .unwrap();
+    };
+    let claim = tokio::select! {
+        result = &mut handler => panic!("handler ended before notice: {result:?}"),
+        claim = timeout(LIMIT, notice) => claim.unwrap(),
+    };
+    // Keep the mock request on real time, skipping only the publication delay.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    tokio::time::resume();
+    timeout(LIMIT, handler).await.unwrap().unwrap();
+    timeout(LIMIT, TwitchClient::process_drops(&twitch, 42, &message))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(claim.game, "Example");
     assert_eq!(claim.reward, "Cape");
     assert_eq!((claim.claimed, claim.total), (1, 1));

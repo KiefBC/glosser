@@ -325,6 +325,33 @@ async fn manual_collection_waits_for_claim_before_unlocking_dependent_drops() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+// Drive the mock HTTP exchange in real time. Once the claim guard has been
+// released, only the delay before polling the next drop should be skipped.
+async fn skip_publication_delay(
+    twitch: &ClientRef,
+    handler: impl std::future::Future<Output = Result<()>>,
+) {
+    let settled = async {
+        loop {
+            {
+                let c = twitch.lock().await;
+                let instance = c.drops["expected"].base.claim_id.as_deref();
+                if instance == Some("instance") && c.pending_claims.lock().is_empty() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = handler => panic!("handler ended before polling: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(2), settled) => result.unwrap(),
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    tokio::time::resume();
+}
+
 #[tokio::test]
 async fn claim_event_preserves_unconfirmed_instance_for_inventory_reconciliation() {
     let twitch = client();
@@ -343,9 +370,11 @@ async fn claim_event_preserves_unconfirmed_instance_for_inventory_reconciliation
         c.gql_endpoint = server.uri();
         c.stop_watching();
     }
-    TwitchClient::process_drops(&twitch, 42, &claim_event())
-        .await
-        .unwrap();
+    let message = claim_event();
+    let handler = TwitchClient::process_drops(&twitch, 42, &message);
+    tokio::pin!(handler);
+    skip_publication_delay(&twitch, &mut handler).await;
+    handler.await.unwrap();
     let c = twitch.lock().await;
     assert_eq!(
         c.drops["expected"].base.claim_id.as_deref(),
@@ -402,15 +431,7 @@ async fn claim_event_confirms_all_lookups_before_polling_the_next_drop() {
     let message = claim_event();
     let handler = TwitchClient::process_drops(&twitch, 42, &message);
     tokio::pin!(handler);
-    let confirmed = async {
-        while !twitch.lock().await.drops["expected"].base.is_claimed {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::select! {
-        result = &mut handler => panic!("handler ended before polling: {result:?}"),
-        result = tokio::time::timeout(Duration::from_secs(2), confirmed) => result.unwrap(),
-    }
+    skip_publication_delay(&twitch, &mut handler).await;
     {
         let c = twitch.lock().await;
         assert!(c.inventory[0].timed_drops["expected"].base.is_claimed);
@@ -488,6 +509,7 @@ async fn claim_event_and_games_update_share_one_pending_claim() {
     .await
     .unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    skip_publication_delay(&twitch, &mut handler).await;
     handler.await.unwrap();
     assert!(twitch.lock().await.drops["expected"].base.is_claimed);
     assert_eq!(server.received_requests().await.unwrap().len(), 1);

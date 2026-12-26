@@ -2992,6 +2992,16 @@ mod watch_tests {
         Arc::new(Mutex::new(client))
     }
 
+    #[test]
+    fn test_watch_timer_start_minute_is_idempotent() {
+        let started = std::time::Instant::now() - Duration::from_secs(1);
+        let mut timer = WatchTimer {
+            minute_deadline: Some(started),
+        };
+        timer.start_minute();
+        assert_eq!(timer.minute_deadline, Some(started));
+    }
+
     #[tokio::test]
     async fn websocket_topics_follow_channel_limit() {
         use crate::constants::MAX_CHANNELS;
