@@ -191,10 +191,15 @@ impl ImageCache {
                     .symlink_metadata()
                     .is_ok_and(|m| m.is_file() && (1..=LIMIT as u64).contains(&m.len()))
                 {
-                    if let Some(hit) = self.hashes.lock().get_mut(url) {
-                        hit.expires = self.new_expires();
-                        self.altered
-                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    // A dirty entry rewrites the entire index after the artwork batch.
+                    // Coalesce repeat views within a minute of a seven-day renewal.
+                    let expires = self.new_expires();
+                    if expires - entry.expires >= chrono::Duration::minutes(1) {
+                        if let Some(hit) = self.hashes.lock().get_mut(url) {
+                            hit.expires = expires;
+                            self.altered
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     return Ok(Some(path));
                 }
@@ -398,8 +403,18 @@ mod tests {
         let path = cache.fetch_path(&url).await.unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"image");
         cache.save(false).unwrap();
-        let cache = ImageCache::open(dir.clone());
+        let mut cache = ImageCache::open(dir.clone());
+        let expires = cache.hashes.lock()[&url].expires;
         assert_eq!(cache.fetch_path(&url).await, Some(path.clone()));
+        assert_eq!(cache.hashes.lock()[&url].expires, expires);
+        assert!(!*cache.altered.get_mut());
+
+        let old = expires - chrono::Duration::hours(1);
+        cache.hashes.lock().get_mut(&url).unwrap().expires = old;
+        assert_eq!(cache.fetch_path(&url).await, Some(path.clone()));
+        assert!(*cache.altered.get_mut());
+        cache.save(false).unwrap();
+        assert!(ImageCache::open(dir.clone()).hashes.lock()[&url].expires > old);
         for name in ["redirect", "oversized"] {
             assert!(cache
                 .fetch_path(&format!("{}/{name}", server.uri()))
@@ -408,7 +423,6 @@ mod tests {
         }
         let unrelated = dir.join("unrelated.png");
         fs::write(&unrelated, b"other").unwrap();
-        let mut cache = cache;
         cache.hashes.lock().get_mut(&url).unwrap().expires = Utc::now();
         cache.save(true).unwrap();
         let _reopened = ImageCache::open(dir.clone());
