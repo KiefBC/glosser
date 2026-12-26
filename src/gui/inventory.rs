@@ -33,12 +33,13 @@ impl Filter {
 
 #[derive(Default)]
 pub struct Inventory {
-    pub snapshot: Option<Dashboard>,
+    snapshot: Option<Dashboard>,
     pub loading: bool,
     pub error: Option<&'static str>,
-    pub filter: Filter,
-    pub show_completed: bool,
+    filter: Filter,
+    show_completed: bool,
     pub selected: Option<String>,
+    visible_indices: Vec<usize>,
     query: String,
     excluded: std::collections::HashSet<String>,
 }
@@ -72,7 +73,7 @@ impl Inventory {
         }
         if changed {
             sort_campaigns(&mut snapshot.campaigns);
-            self.reselect();
+            self.rebuild_visible();
         }
         changed
     }
@@ -85,27 +86,55 @@ impl Inventory {
                 self.error = None;
                 sort_campaigns(&mut snapshot.campaigns);
                 self.snapshot = Some(snapshot);
-                self.reselect();
+                self.rebuild_visible();
             }
         }
     }
 
     pub fn set_exclusions(&mut self, excluded: &std::collections::HashSet<String>) {
         self.excluded.clone_from(excluded);
-        self.reselect();
+        self.rebuild_visible();
     }
 
     pub fn set_show_completed(&mut self, show: bool) {
         self.show_completed = show;
-        self.reselect();
+        self.rebuild_visible();
     }
 
-    pub fn visible(&self) -> impl Iterator<Item = &Campaign> {
-        self.snapshot
-            .iter()
-            .flat_map(|d| &d.campaigns)
-            .filter(|campaign| {
-                !self.excluded.contains(&campaign.game)
+    pub fn snapshot(&self) -> Option<&Dashboard> {
+        self.snapshot.as_ref()
+    }
+
+    pub fn filter(&self) -> Filter {
+        self.filter
+    }
+
+    pub fn show_completed(&self) -> bool {
+        self.show_completed
+    }
+
+    pub fn visible(&self) -> impl ExactSizeIterator<Item = &Campaign> {
+        let campaigns = self.snapshot().map_or(&[][..], |s| s.campaigns.as_slice());
+        self.visible_indices.iter().map(move |&i| &campaigns[i])
+    }
+
+    pub fn search(&mut self, text: &str) {
+        self.query = text.trim().to_lowercase();
+        self.rebuild_visible();
+    }
+
+    pub fn change_filter(&mut self, filter: Filter) {
+        self.filter = filter;
+        self.rebuild_visible();
+    }
+
+    // Refresh the indices whenever the snapshot, its order or a filter changes.
+    // Rendering and scrolling can then share one search without cloning campaigns.
+    fn rebuild_visible(&mut self) {
+        self.visible_indices.clear();
+        if let Some(snapshot) = &self.snapshot {
+            for (index, campaign) in snapshot.campaigns.iter().enumerate() {
+                if !self.excluded.contains(&campaign.game)
                     && (self.show_completed || campaign.has_pending_drops())
                     && self.filter.matches(campaign)
                     && (self.query.is_empty()
@@ -115,20 +144,11 @@ impl Inventory {
                             .drops
                             .iter()
                             .any(|reward| reward.name.to_lowercase().contains(&self.query)))
-            })
-    }
-
-    pub fn search(&mut self, text: &str) {
-        self.query = text.trim().to_lowercase();
-        self.reselect();
-    }
-
-    pub fn change_filter(&mut self, filter: Filter) {
-        self.filter = filter;
-        self.reselect();
-    }
-
-    fn reselect(&mut self) {
+                {
+                    self.visible_indices.push(index);
+                }
+            }
+        }
         if !self.visible().any(|c| self.is_selected(c)) {
             let first = self.visible().next().map(|c| c.id.clone());
             self.selected = first;
@@ -342,6 +362,31 @@ mod tests {
         assert!(state.selected.is_none());
         state.change_filter(Filter::All);
         assert_eq!(state.selected.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn search_tracks_reordered_rows_and_replacement_snapshots() {
+        let mut state = Inventory::default();
+        let now = chrono::Utc::now();
+        let mut data = snapshot();
+        data.campaigns[0].starts_at = now;
+        data.campaigns[0].drops[0].name = "Émeraude".into();
+        data.campaigns[1].ends_at = now;
+        state.search("émer");
+        state.finish(Ok(data.clone()));
+        assert_eq!(state.visible().next().unwrap().id, "A");
+        assert!(state.tick(now));
+        assert_eq!(state.visible().next().unwrap().id, "A");
+        assert_eq!(state.selected.as_deref(), Some("A"));
+
+        state.finish(Err("Offline"));
+        assert_eq!(state.visible().len(), 1);
+        data.campaigns.remove(0);
+        state.finish(Ok(data));
+        assert_eq!(state.visible().len(), 0);
+        assert!(state.selected.is_none());
+        state.search("");
+        assert_eq!(state.visible().next().unwrap().id, "B");
     }
 
     #[test]

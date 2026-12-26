@@ -448,7 +448,7 @@ impl Miner {
     pub fn can_start(&self, inventory: &crate::inventory::Inventory) -> bool {
         matches!(self, Self::Stopped | Self::Failed(_))
             && !inventory.loading
-            && inventory.snapshot.is_some()
+            && inventory.snapshot().is_some()
     }
 
     pub fn stop(&mut self) {

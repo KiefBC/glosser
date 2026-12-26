@@ -185,7 +185,7 @@ impl Glosser {
                 row()
                     .gap(px(3.))
                     .children(Filter::OPTIONS.map(|filter| {
-                        let selected = filter == self.inventory.filter;
+                        let selected = filter == self.inventory.filter();
                         row()
                             .id(filter.label())
                             .h(px(26.))
@@ -219,7 +219,7 @@ impl Glosser {
                                     .rounded(px(3.))
                                     .border_1()
                                     .border_color(rgb(MUTED))
-                                    .when(self.inventory.show_completed, |el| {
+                                    .when(self.inventory.show_completed(), |el| {
                                         el.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(icon(
                                             IconName::Check,
                                             12.,
@@ -231,7 +231,7 @@ impl Glosser {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.focus.focus(window);
                                 this.inventory
-                                    .set_show_completed(!this.inventory.show_completed);
+                                    .set_show_completed(!this.inventory.show_completed());
                                 this.reveal_selection();
                                 cx.notify();
                             })),

@@ -2,6 +2,7 @@ CARGO_TARGET_DIR ?= target
 RELEASE := $(CARGO_TARGET_DIR)/release
 APP := $(RELEASE)/Twitch Glosser.app
 ICONSET := $(RELEASE)/AppIcon.iconset
+ICON := $(RELEASE)/AppIcon.icns
 VERSION := $(shell awk -F '"' '/^version = / { print $$2; exit }' Cargo.toml)
 
 .PHONY: macos-app
@@ -13,11 +14,15 @@ macos-app:
 	install -m 755 "$(RELEASE)/twitch-glosser" "$(APP)/Contents/MacOS/twitch-glosser"
 	sed 's/@VERSION@/$(VERSION)/g' packaging/macos/Info.plist > "$(APP)/Contents/Info.plist"
 	plutil -lint "$(APP)/Contents/Info.plist"
-	@set -e; for size in 16 32 128 256 512; do \
-		sips -s format png -Z "$$size" packaging/macos/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}.png" >/dev/null; \
-		sips -s format png -Z "$$((size * 2))" packaging/macos/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}@2x.png" >/dev/null; \
-	done
-	iconutil -c icns "$(ICONSET)" -o "$(APP)/Contents/Resources/AppIcon.icns"
+	@set -e; if [ ! -s "$(ICON)" ] || ! cmp -s packaging/macos/AppIcon.svg "$(RELEASE)/AppIcon.svg"; then \
+		for size in 16 32 128 256 512; do \
+			sips -s format png -Z "$$size" packaging/macos/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}.png" >/dev/null; \
+			sips -s format png -Z "$$((size * 2))" packaging/macos/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}@2x.png" >/dev/null; \
+		done; \
+		iconutil -c icns "$(ICONSET)" -o "$(ICON)"; \
+		cp packaging/macos/AppIcon.svg "$(RELEASE)/AppIcon.svg"; \
+	fi
+	cp "$(ICON)" "$(APP)/Contents/Resources/AppIcon.icns"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose "$(APP)"
 	ditto -c -k --norsrc --keepParent "$(APP)" "$(RELEASE)/Twitch Glosser.zip"

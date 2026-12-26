@@ -24,8 +24,8 @@ pub fn mode_label(mode: PriorityMode) -> &'static str {
 
 pub fn games<'a>(settings: &Settings, inventory: &'a Inventory) -> Vec<&'a str> {
     let mut games: Vec<_> = inventory
-        .snapshot
-        .iter()
+        .snapshot()
+        .into_iter()
         .flat_map(|s| &s.campaigns)
         .filter(|c| {
             c.linked

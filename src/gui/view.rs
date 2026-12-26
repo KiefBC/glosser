@@ -192,11 +192,10 @@ fn thumbnail(path: &std::path::Path, width: f32, height: f32) -> Div {
 impl Glosser {
     fn empty(&self, filtered: bool, cx: &Context<Self>) -> Div {
         let (symbol, heading, hint) = if filtered
-            && self.inventory.filter == Filter::Linked
+            && self.inventory.filter() == Filter::Linked
             && self
                 .inventory
-                .snapshot
-                .as_ref()
+                .snapshot()
                 .is_some_and(|snapshot| !snapshot.campaigns.iter().any(|c| c.linked))
         {
             (
@@ -296,8 +295,7 @@ impl Render for Glosser {
         self.artwork.show(selected, &visible[preload], current_art);
         let has_data = self
             .inventory
-            .snapshot
-            .as_ref()
+            .snapshot()
             .is_some_and(|s| !s.campaigns.is_empty());
         let page = if let Some(editor) = &self.editor {
             self.settings_editor(editor, cx)
@@ -332,7 +330,7 @@ impl Render for Glosser {
                     .child(self.health(cx))
             })
             .when(
-                signed_in && self.inventory.error.is_some() && self.inventory.snapshot.is_some(),
+                signed_in && self.inventory.error.is_some() && self.inventory.snapshot().is_some(),
                 |el| {
                     el.child(
                         row()
