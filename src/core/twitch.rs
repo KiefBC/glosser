@@ -1026,8 +1026,10 @@ impl GqlTransport {
             }
         }
 
+        let claimed_benefits = Arc::new(claimed_benefits);
         let inventory: Vec<_> = inventory_data.values().filter_map(|data| {
-            DropsCampaign::new(twitch.clone(), data, claimed_benefits.clone()).ok()
+            DropsCampaign::with_claimed_benefits(twitch.clone(), data, Arc::clone(&claimed_benefits))
+                .ok()
         }).collect();
         if inventory.is_empty() {
             if let Some(err) = failure {
