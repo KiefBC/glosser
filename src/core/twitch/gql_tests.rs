@@ -525,6 +525,13 @@ async fn refresh_shares_claim_history_but_respects_explicit_drop_state() {
     let mut c = twitch.lock().await;
     assert_eq!(c.inventory.len(), 2);
     let history = &c.inventory[0].claimed_benefits;
+    // Both campaigns refer to the same award in the account's History tab.
+    let claims = c.claim_history();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].game.as_deref(), Some("game"));
+    assert_eq!(claims[0].reward, "chest");
+    assert_eq!(claims[0].at, Some(history["reward"]));
+
     for campaign in c.inventory.iter().chain(c.campaigns.values()) {
         assert!(Arc::ptr_eq(history, &campaign.claimed_benefits));
         assert_eq!(campaign.claimed_drops(), 1);
