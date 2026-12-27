@@ -33,6 +33,34 @@ fn online(twitch: &ClientRef, id: i64, login: &str, game: Game, acl: bool) -> Ar
 }
 
 #[tokio::test]
+async fn watchability_distinguishes_wanted_games_from_special_campaigns() {
+    let twitch = client();
+    let channel = drop_tests::watching(&twitch).await;
+    let stream = channel.stream.as_ref().unwrap();
+    let mut c = twitch.lock().await;
+    stream.write().game = Some(Game::new(42, "different display name".into()));
+    assert!(c.can_watch(&channel));
+
+    let wanted = c.wanted_games.pop().unwrap();
+    assert!(!c.can_watch(&channel));
+    c.wanted_games.push(wanted);
+    stream.write().drops_enabled = false;
+    assert!(!c.can_watch(&channel));
+    stream.write().game = None;
+    c.inventory[0].game.id = 509663;
+    assert!(c.can_watch(&channel));
+
+    c.inventory[0].allowed_channels.push(AclChannel {
+        id: channel.id + 1,
+        login: "someone_else".into(),
+        display_name: None,
+    });
+    assert!(!c.can_watch(&channel));
+    c.channels.clear();
+    c.clear_inventory();
+}
+
+#[tokio::test]
 async fn partial_cleanup_keeps_wanted_streams_and_acl_channels() {
     let twitch = client();
     {
