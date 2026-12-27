@@ -1,8 +1,15 @@
 # Git workflow
 
 - Work in the current checkout, including `main`, unless the user requests a different branch or worktree.
+- When creating a branch, follow [Conventional Branch](https://conventionalbranch.org/). Use `<type>/<description>` with a short, lowercase, hyphenated description, such as `feature/filter-campaigns`.
+- Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for commit messages. Use `type: description` or `type(scope): description`, such as `fix(history): show each award once`.
 - Verify your changes and commit them locally before finishing each task. No separate confirmation is needed unless the user asks to review first or hold the commit.
 - Keep unrelated changes out of your commits. Push only when requested.
+
+# Releases and changelog
+
+- Use [Semantic Versioning (SemVer)](https://semver.org/) for releases in `MAJOR.MINOR.PATCH` format.
+- Maintain the project's changelog in the Obsidian Context Vault using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Group notable changes by type under `Unreleased`. At release, move those entries under a dated version heading.
 
 # Verification
 
