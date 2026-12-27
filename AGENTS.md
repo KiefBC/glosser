@@ -9,7 +9,8 @@
 # Releases and changelog
 
 - Use [Semantic Versioning (SemVer)](https://semver.org/) for releases in `MAJOR.MINOR.PATCH` format.
-- Maintain the project's changelog in the Obsidian Context Vault using [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Group notable changes by type under `Unreleased`. At release, move those entries under a dated version heading.
+- Keep the changelog exclusively in [CHANGELOG.md](CHANGELOG.md) at the repository root. This is an exception to the Obsidian Context Vault rule.
+- Follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Group notable changes by type under `[Unreleased]`. At release, move those entries under `## [X.Y.Z] - YYYY-MM-DD`.
 
 # Verification
 
