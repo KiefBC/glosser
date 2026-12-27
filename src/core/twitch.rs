@@ -224,9 +224,9 @@ impl AuthState {
 
     const FALLBACK_PAGE: &'static str = r#"<!DOCTYPE html>
 <html>
-<head><meta charset="utf-8"><title>Twitch Glosser - Login</title></head>
+<head><meta charset="utf-8"><title>Glosser - Login</title></head>
 <body style="font-family:sans-serif;padding:2rem">
-<h2>Twitch Glosser</h2>
+<h2>Glosser</h2>
 <p>Waiting for login to complete in the browser...</p>
 <p>If the browser window closed without finishing, copy the <b>full URL from the
 address bar</b> (it should contain <code>#access_token=</code>) and paste it below:</p>
@@ -259,7 +259,7 @@ function submitUrl() {
     if (token) {
         fetch("/token?t=" + encodeURIComponent(token))
             .then(function() {
-                document.body.innerHTML = "<div style='font-family:sans-serif;padding:2rem'><h2>Login successful</h2><p>You can close this window and return to Twitch Glosser.</p></div>";
+                document.body.innerHTML = "<div style='font-family:sans-serif;padding:2rem'><h2>Login successful</h2><p>You can close this window and return to Glosser.</p></div>";
             })
             .catch(function() {});
     }

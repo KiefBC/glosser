@@ -387,7 +387,7 @@ impl Translator {
                     help: "Help".to_string(),
                 },
                 tray: GuiTray {
-                    notification_title: "Twitch Glosser".to_string(),
+                    notification_title: "Glosser".to_string(),
                     minimize: "Minimize".to_string(),
                     show: "Show".to_string(),
                     quit: "Quit".to_string(),

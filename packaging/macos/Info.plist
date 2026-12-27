@@ -5,15 +5,15 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Twitch Glosser</string>
+    <string>Glosser</string>
     <key>CFBundleExecutable</key>
-    <string>twitch-glosser</string>
+    <string>glosser</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>app.twitchglosser.desktop</string>
+    <string>app.glosser.desktop</string>
     <key>CFBundleName</key>
-    <string>Twitch Glosser</string>
+    <string>Glosser</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

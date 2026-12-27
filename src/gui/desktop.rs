@@ -1,6 +1,6 @@
 use crate::{
     mining::{Miner, NowMining},
-    priorities, Glosser, Source,
+    priorities, Glosser, Source, APP_NAME,
 };
 use gpui::{App, AppContext, Context, Image, ImageFormat, Window};
 use std::{process::Command, sync::Arc};
@@ -100,7 +100,7 @@ struct Tray {
 impl Tray {
     fn create(window: &Window, cx: &mut Context<Glosser>) -> anyhow::Result<Self> {
         let menu = Menu::new();
-        let status = MenuItem::new("Twitch Glosser", false, None);
+        let status = MenuItem::new(APP_NAME, false, None);
         let detail = MenuItem::new("Not mining", false, None);
         let toggle = MenuItem::with_id("mining", "Start mining", false, None);
         menu.append_items(&[
@@ -111,13 +111,13 @@ impl Tray {
             &MenuItem::with_id("hide", "Hide dashboard", true, None),
             &toggle,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("quit", "Quit Twitch Glosser", true, None),
+            &MenuItem::with_id("quit", "Quit Glosser", true, None),
         ])?;
         let idle_icon = menu_icon(include_bytes!("../../assets/logos/stream-idle.svg"), cx)?;
         let active_icon = menu_icon(crate::assets::LOGO_BYTES, cx)?;
         let icon = TrayIconBuilder::new()
             .with_icon_templated(idle_icon.clone())
-            .with_tooltip("Twitch Glosser")
+            .with_tooltip(APP_NAME)
             .with_menu(Box::new(menu))
             .build()?;
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -151,9 +151,9 @@ impl Tray {
             Miner::Active {
                 current: Some(now), ..
             } => progress_text(now),
-            Miner::Active { status, .. } => ("Twitch Glosser".into(), status.clone()),
-            Miner::Stopped => ("Twitch Glosser".into(), "Not mining".into()),
-            Miner::Stopping => ("Twitch Glosser".into(), "Stopping mining…".into()),
+            Miner::Active { status, .. } => (APP_NAME.into(), status.clone()),
+            Miner::Stopped => (APP_NAME.into(), "Not mining".into()),
+            Miner::Stopping => (APP_NAME.into(), "Stopping mining…".into()),
             Miner::Failed(message) => ("Mining stopped".into(), (*message).into()),
         };
         let active = matches!(miner, Miner::Active { .. });
@@ -253,13 +253,13 @@ impl Desktop {
 
     pub fn claimed(&mut self, claim: &ClaimedReward, enabled: bool) {
         if let Some((game, reward)) = alert(claim, enabled) {
-            self.send("Twitch Glosser · Drop claimed", &game, &reward);
+            self.send("Glosser · Drop claimed", &game, &reward);
         }
     }
 
     pub fn test_alert(&mut self) {
         self.send(
-            "Twitch Glosser",
+            APP_NAME,
             "Test notification",
             "You’ll see a notification here when Twitch confirms a drop.",
         );

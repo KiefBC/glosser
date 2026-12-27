@@ -187,7 +187,7 @@ impl Glosser {
             .when(self.desktop.available(), |el| {
                 el.child(toggle(
                     "Keep mining when the window closes",
-                    "Reopen Twitch Glosser from the menu bar. Quit always stops mining.",
+                    "Reopen Glosser from the menu bar. Quit always stops mining.",
                     settings.background_mining(),
                     cx,
                     Settings::set_background_mining,

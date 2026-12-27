@@ -64,18 +64,11 @@ fn old_saved_settings_keep_notification_choice_and_can_enable_background_mode() 
 #[test]
 fn twitch_text_is_passed_as_data_even_when_it_looks_like_code() {
     let hostile = "-e display dialog \"test\"";
-    let command = notification_command("Twitch Glosser", hostile, "quoted & 'reward'");
+    let command = notification_command("Glosser", hostile, "quoted & 'reward'");
     let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
     assert_eq!(
         args,
-        [
-            "-e",
-            DISPLAY,
-            "--",
-            "Twitch Glosser",
-            hostile,
-            "quoted & 'reward'"
-        ]
+        ["-e", DISPLAY, "--", "Glosser", hostile, "quoted & 'reward'"]
     );
     assert!(!DISPLAY.contains(hostile));
 }

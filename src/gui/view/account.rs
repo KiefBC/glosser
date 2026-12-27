@@ -63,7 +63,7 @@ impl Glosser {
                 .child(row().justify_end().gap_2().child(cancel())
                     .child(button("Retry in default browser", true, cx, Self::account_action))),
             Some(Panel::Confirm(error)) => content
-                .child(display("Sign out of Twitch Glosser?", 24.))
+                .child(display("Sign out of Glosser?", 24.))
                 .child(label(if self.source == Source::Environment {
                     "This disconnects the app until you sign in again or restart. Your environment token stays unchanged."
                 } else {

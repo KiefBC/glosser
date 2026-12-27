@@ -1,4 +1,4 @@
-use crate::{Glosser, Inventory, Miner};
+use crate::{Glosser, Inventory, Miner, APP_NAME};
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
 use std::{
@@ -27,14 +27,31 @@ fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
         .and_then(|dir| dir.ancestors().nth(2))
         .and_then(Path::extension)
         .is_some_and(|ext| ext == "app");
-    if bundled {
-        let home = home
-            .filter(|path| path.is_absolute())
-            .ok_or("Could not locate your home directory.")?;
-        Ok(home.join("Library/Application Support/Twitch Glosser/cookies"))
-    } else {
-        Ok("./cookies".into())
+    if !bundled {
+        return Ok("./cookies".into());
     }
+    let home = home
+        .filter(|path| path.is_absolute())
+        .ok_or("Could not locate your home directory.")?;
+    let support = home.join("Library/Application Support");
+    let directory = support.join(APP_NAME);
+    let current = directory.join("cookies");
+    // A signed-out session is authoritative too. Never restore an older login over it.
+    if current
+        .try_exists()
+        .map_err(|_| "Could not check the saved session.")?
+    {
+        return Ok(current);
+    }
+
+    // Move the original file so its private permissions survive the rename.
+    let previous = support.join(format!("Twitch {APP_NAME}")).join("cookies");
+    if previous.is_file() {
+        std::fs::create_dir_all(&directory)
+            .and_then(|_| std::fs::rename(previous, &current))
+            .map_err(|_| "Could not move the saved session to Glosser.")?;
+    }
+    Ok(current)
 }
 
 pub fn cookies_path() -> Result<PathBuf> {

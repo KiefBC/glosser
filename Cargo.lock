@@ -2445,6 +2445,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "glosser"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures",
+ "gpui",
+ "gpui-component",
+ "gpui-component-assets",
+ "parking_lot",
+ "rand 0.8.8",
+ "rcgen",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "tray-icon",
+ "url",
+ "urlencoding",
+ "webbrowser",
+ "wiremock",
+]
+
+[[package]]
 name = "glow"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7088,41 +7123,6 @@ dependencies = [
  "sha1",
  "thiserror 1.0.69",
  "utf-8",
-]
-
-[[package]]
-name = "twitch-miner"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "chrono",
- "clap",
- "flate2",
- "futures",
- "gpui",
- "gpui-component",
- "gpui-component-assets",
- "parking_lot",
- "rand 0.8.8",
- "rcgen",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "tray-icon",
- "url",
- "urlencoding",
- "webbrowser",
- "wiremock",
 ]
 
 [[package]]

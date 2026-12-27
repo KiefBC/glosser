@@ -27,6 +27,8 @@ use mining::{Miner, Session};
 use monitor::{Monitor, Page};
 use twitch_miner::settings::Settings;
 
+const APP_NAME: &str = "Glosser";
+
 struct Glosser {
     inventory: Inventory,
     artwork: artwork::Artwork,
@@ -457,7 +459,7 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("Twitch Glosser".into()),
+                title: Some(APP_NAME.into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -471,7 +473,7 @@ fn main() {
             })
             .is_err()
         {
-            eprintln!("Twitch Glosser could not open a window.");
+            eprintln!("{APP_NAME} could not open a window.");
             cx.quit();
             return;
         }

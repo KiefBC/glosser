@@ -1,15 +1,17 @@
 <h1 align="center">
-  <img src="packaging/macos/AppIcon.svg" width="112" height="112" alt="Twitch Glosser app icon"><br>
-  Twitch Glosser
+  <img src="packaging/macos/AppIcon.svg" width="112" height="112" alt="Glosser app icon"><br>
+  Glosser
 </h1>
 
 <p align="center">Track watch time and automatically claim Twitch Drops on your Mac.</p>
 
 <p align="center">
-  <img src="assets/twitch-glosser.png" width="900" alt="Live monitor showing the Winter rifle drop for Rust at 65% (39 of 60 minutes), with campaigns on the left and Rust rewards on the right">
+  <img src="assets/glosser.png" width="900" alt="Glosser showing the Winter chest for Albion Online at 65% (39 of 60 minutes), with campaigns on the left and rewards on the right">
 </p>
 
 Glosser finds eligible streams for your games and watches **one channel at a time**. Browse other campaigns without switching streams or losing sight of your current drop.
+
+Glosser is an independent app. It is not affiliated with or endorsed by Twitch.
 
 ## Install on macOS
 
@@ -19,32 +21,11 @@ To build the live monitor shown above, check out `main` and install Rust and the
 make macos-app
 ```
 
-Open `target/release/Twitch Glosser.app` or drag it into **Applications**.
-
-<details>
-<summary>Install the v0.1.0 ZIP (earlier interface, Apple Silicon only)</summary>
-
-Check **Apple menu → About This Mac** for an Apple M-series chip. This build won't run on Intel Macs.
-
-Download `Twitch-Glosser-0.1.0-macOS-arm64.zip` from **Releases → v0.1.0 → Assets** on GitHub.
-
-To verify the download, save the matching `.zip.sha256` file from the same release. With both files in Downloads, run this in Terminal before unzipping the app.
-
-```sh
-cd ~/Downloads && shasum -a 256 -c Twitch-Glosser-0.1.0-macOS-arm64.zip.sha256
-```
-
-Look for `OK`. If the checksum fails, discard the ZIP and download it again.
-
-1. Double-click the ZIP in Finder to extract it.
-2. Drag **Twitch Glosser.app** into **Applications**.
-3. Open **Twitch Glosser** from Applications.
-
-</details>
+Open `target/release/Glosser.app` or drag it into **Applications**. The build also creates `target/release/Glosser.zip`.
 
 ### If macOS blocks the first launch
 
-Apple hasn't notarized this build. If macOS says it can't verify the developer and you trust the download, open **System Settings → Privacy & Security** after trying to launch the app. Find Twitch Glosser, click **Open Anyway** and confirm. This approves just this app.
+Apple hasn't notarized this build. If macOS says it can't verify the developer and you trust the download, open **System Settings → Privacy & Security** after trying to launch the app. Find Glosser, click **Open Anyway** and confirm. This approves just this app.
 
 If macOS reports malware or says the app is damaged, stop and check the download. See [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).
 

@@ -164,19 +164,43 @@ fn primary_sign_in_and_retry_use_the_default_browser_without_an_environment_toke
 
 #[test]
 fn finder_session_stays_outside_the_bundle_and_survives_relocation() {
-    let home = Path::new("/Users/example");
+    let home = storage_path().with_extension("home");
     for executable in [
-        "/Applications/Twitch Glosser.app/Contents/MacOS/twitch-glosser",
-        "/Users/example/Downloads/Renamed.app/Contents/MacOS/twitch-glosser",
+        "/Applications/Glosser.app/Contents/MacOS/glosser",
+        "/Users/example/Downloads/Renamed.app/Contents/MacOS/glosser",
     ] {
         assert_eq!(
-            session_path(Path::new(executable), Some(home)).unwrap(),
-            home.join("Library/Application Support/Twitch Glosser/cookies")
+            session_path(Path::new(executable), Some(&home)).unwrap(),
+            home.join("Library/Application Support/Glosser/cookies")
         );
         assert!(session_path(Path::new(executable), None).is_err());
     }
     assert_eq!(
-        session_path(Path::new("/tmp/target/release/twitch-glosser"), Some(home)).unwrap(),
+        session_path(Path::new("/tmp/target/release/glosser"), Some(&home)).unwrap(),
         Path::new("./cookies")
     );
+    assert!(!home.exists());
+}
+
+#[test]
+fn bundled_upgrade_moves_the_saved_session_once_and_respects_sign_out() {
+    let home = storage_path().with_extension("home");
+    let executable = Path::new("/Applications/Glosser.app/Contents/MacOS/glosser");
+    let support = home.join("Library/Application Support");
+    let previous = support.join(format!("Twitch {APP_NAME}")).join("cookies");
+    let current = support.join("Glosser/cookies");
+    store(&previous, Some(("before", 123))).unwrap();
+
+    assert_eq!(session_path(executable, Some(&home)).unwrap(), current);
+    assert!(!previous.exists());
+    let storage = CookieStorage::new(current.clone());
+    assert_eq!(storage.get_cookie("auth-token").as_deref(), Some("before"));
+
+    // An older app can still write its own session after the upgrade.
+    store(&previous, Some(("older-build", 456))).unwrap();
+    store(&current, None).unwrap();
+    assert_eq!(session_path(executable, Some(&home)).unwrap(), current);
+    assert!(storage.get_cookie("auth-token").is_none());
+    assert!(previous.is_file());
+    std::fs::remove_dir_all(home).unwrap();
 }

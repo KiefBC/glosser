@@ -1,5 +1,5 @@
 [package]
-name = "twitch-miner"
+name = "glosser"
 default-run = "twitch-miner"
 version = "0.1.0"
 edition = "2021"
@@ -16,7 +16,7 @@ name = "twitch-miner"
 path = "src/main.rs"
 
 [[bin]]
-name = "twitch-glosser"
+name = "glosser"
 path = "src/gui/main.rs"
 required-features = ["gpui-ui"]
 

@@ -9,7 +9,7 @@ use tracing_subscriber::FmtSubscriber;
 
 #[derive(Parser)]
 #[command(name = "twitch-miner")]
-#[command(about = "Twitch Glosser CLI")]
+#[command(about = "Glosser CLI")]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
@@ -55,8 +55,8 @@ async fn main() -> Result<()> {
 }
 
 fn cmd_status() -> Result<()> {
-    println!("Twitch Glosser - Status");
-    println!("============================");
+    println!("Glosser - Status");
+    println!("================");
     println!();
     println!("Constants:");
     println!("  MAX_CHANNELS: {}", constants::MAX_CHANNELS);
@@ -212,7 +212,7 @@ async fn cmd_channels(cookies_path: PathBuf, limit: usize) -> Result<()> {
 }
 
 async fn cmd_run(cookies_path: PathBuf) -> Result<()> {
-    info!("Starting Twitch Glosser");
+    info!("Starting Glosser");
 
     let twitch = make_client(cookies_path).await?;
 

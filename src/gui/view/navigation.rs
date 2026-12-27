@@ -86,7 +86,7 @@ impl Glosser {
                     .gap_2()
                     .flex_none()
                     .child(identity::mark(21.))
-                    .child(display("Twitch Glosser", 15.))
+                    .child(display(crate::APP_NAME, 15.))
                     .when(signed_in || self.editor.is_some(), |el| {
                         let hint = if self.editor.is_some() {
                             "Home · Discard unsaved settings"

@@ -1,6 +1,6 @@
 CARGO_TARGET_DIR ?= target
 RELEASE := $(CARGO_TARGET_DIR)/release
-APP := $(RELEASE)/Twitch Glosser.app
+APP := $(RELEASE)/Glosser.app
 ICONSET := $(RELEASE)/AppIcon.iconset
 ICON := $(RELEASE)/AppIcon.icns
 VERSION := $(shell awk -F '"' '/^version = / { print $$2; exit }' Cargo.toml)
@@ -9,9 +9,9 @@ VERSION := $(shell awk -F '"' '/^version = / { print $$2; exit }' Cargo.toml)
 
 macos-app:
 	test "$$(uname -s)" = Darwin
-	cargo build --release --features gpui-ui --bin twitch-glosser --target-dir "$(CARGO_TARGET_DIR)"
+	cargo build --release --features gpui-ui --bin glosser --target-dir "$(CARGO_TARGET_DIR)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(ICONSET)"
-	install -m 755 "$(RELEASE)/twitch-glosser" "$(APP)/Contents/MacOS/twitch-glosser"
+	install -m 755 "$(RELEASE)/glosser" "$(APP)/Contents/MacOS/glosser"
 	sed 's/@VERSION@/$(VERSION)/g' packaging/macos/Info.plist > "$(APP)/Contents/Info.plist"
 	plutil -lint "$(APP)/Contents/Info.plist"
 	@set -e; if [ ! -s "$(ICON)" ] || ! cmp -s packaging/macos/AppIcon.svg "$(RELEASE)/AppIcon.svg"; then \
@@ -25,7 +25,7 @@ macos-app:
 	cp "$(ICON)" "$(APP)/Contents/Resources/AppIcon.icns"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose "$(APP)"
-	ditto -c -k --norsrc --keepParent "$(APP)" "$(RELEASE)/Twitch Glosser.zip"
+	ditto -c -k --norsrc --keepParent "$(APP)" "$(RELEASE)/Glosser.zip"
 
 .PHONY: test-core test-gui verify
 
@@ -33,7 +33,7 @@ test-core:
 	cargo test $(CARGO_FLAGS) --lib $(FILTER)
 
 test-gui:
-	cargo test $(CARGO_FLAGS) --features gpui-ui --bin twitch-glosser $(FILTER)
+	cargo test $(CARGO_FLAGS) --features gpui-ui --bin glosser $(FILTER)
 
 # Keep the two Cargo invocations sequential, even under make -j.
 verify:
