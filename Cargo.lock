@@ -2478,6 +2478,7 @@ dependencies = [
  "tray-icon",
  "url",
  "urlencoding",
+ "wayland-client",
  "webbrowser",
  "windows-sys 0.61.2",
  "winrt-toast-reborn",

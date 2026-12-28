@@ -446,8 +446,8 @@ impl Glosser {
 
 fn main() {
     #[cfg(target_os = "linux")]
-    if gpui::guess_compositor() == "Headless" {
-        eprintln!("{APP_NAME} needs an X11 or Wayland display. Start it from a desktop session.");
+    if let Err(error) = desktop::prepare_display() {
+        eprintln!("{APP_NAME} could not start: {error:#}");
         std::process::exit(1);
     }
 

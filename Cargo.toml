@@ -24,7 +24,7 @@ required-features = ["gpui-ui"]
 gpui-ui = [
     "dep:gpui", "dep:gpui-component", "dep:gpui-component-assets",
     "dep:tray-icon", "dep:notify-rust", "dep:winrt-toast-reborn",
-    "dep:raw-window-handle", "dep:windows-sys", "dep:libc",
+    "dep:raw-window-handle", "dep:windows-sys", "dep:libc", "dep:wayland-client",
 ]
 
 [dependencies]
@@ -83,6 +83,7 @@ libc = { version = "=0.2.189", optional = true }
 # Use StatusNotifierItem on the session bus without running a second GTK event loop.
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"], optional = true }
 notify-rust = { version = "~4.18", optional = true }
+wayland-client = { version = "0.31", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { version = "0.6", optional = true }

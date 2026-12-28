@@ -1,4 +1,9 @@
+#[cfg(target_os = "linux")]
+mod linux;
 mod notifications;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::prepare_display;
 
 use crate::{
     mining::{Miner, NowMining},
