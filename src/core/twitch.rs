@@ -1043,9 +1043,9 @@ impl GqlTransport {
 
 impl TwitchClient {
     pub fn load_claim_history(&mut self, user_id: i64) {
-        let path = crate::settings::Settings::get_settings_path()
-            .with_file_name(format!("claims-{user_id}.json"));
-        self.history = history::History::open(path);
+        self.history = crate::paths::data_dir()
+            .map(|dir| history::History::open(dir.join(format!("claims-{user_id}.json"))))
+            .unwrap_or_default();
     }
 
     pub fn claim_history(&self) -> Arc<[Claim]> {

@@ -18,8 +18,9 @@ struct Cli {
     #[arg(short, long, global = true)]
     debug: bool,
 
-    #[arg(long, default_value = "./cookies")]
-    cookies: PathBuf,
+    /// Override the saved session file.
+    #[arg(long)]
+    cookies: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -45,12 +46,16 @@ async fn main() -> Result<()> {
         .finish();
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
 
+    let cookies = || {
+        cli.cookies.or_else(twitch_miner::paths::default_cookies_path)
+            .ok_or_else(|| anyhow::anyhow!("Could not locate your user data directory. Use --cookies."))
+    };
     match cli.command {
         Some(Commands::Status) => cmd_status(),
-        Some(Commands::Auth) => cmd_auth(cli.cookies).await,
-        Some(Commands::Inventory) => cmd_inventory(cli.cookies).await,
-        Some(Commands::Channels { limit }) => cmd_channels(cli.cookies, limit).await,
-        _ => cmd_run(cli.cookies).await,
+        Some(Commands::Auth) => cmd_auth(cookies()?).await,
+        Some(Commands::Inventory) => cmd_inventory(cookies()?).await,
+        Some(Commands::Channels { limit }) => cmd_channels(cookies()?, limit).await,
+        _ => cmd_run(cookies()?).await,
     }
 }
 

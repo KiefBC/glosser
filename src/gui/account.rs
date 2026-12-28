@@ -1,4 +1,6 @@
-use crate::{Glosser, Inventory, Miner, APP_NAME};
+#[cfg(any(target_os = "macos", test))]
+use crate::APP_NAME;
+use crate::{Glosser, Inventory, Miner};
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
 use std::{
@@ -20,6 +22,7 @@ const LOGIN_LIMIT: Duration = Duration::from_secs(300);
 const INVALID: &str = "Paste the complete return URL from this Twitch sign-in.";
 const VERIFY: &str = "Twitch could not verify this sign-in. Please try again.";
 
+#[cfg(any(target_os = "macos", test))]
 fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
     let bundled = executable
         .parent()
@@ -54,6 +57,12 @@ fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
     Ok(current)
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn cookies_path() -> Result<PathBuf> {
+    twitch_miner::paths::default_cookies_path().ok_or("Could not locate your user data directory.")
+}
+
+#[cfg(target_os = "macos")]
 pub fn cookies_path() -> Result<PathBuf> {
     let executable = std::env::current_exe().map_err(|_| "Could not locate the application.")?;
     session_path(&executable, std::env::home_dir().as_deref())

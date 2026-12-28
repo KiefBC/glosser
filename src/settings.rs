@@ -81,14 +81,13 @@ pub struct Settings {
     settings: SettingsFile,
     args: ParsedArgs,
     altered: bool,
-    settings_path: PathBuf,
+    settings_path: Option<PathBuf>,
 }
 
 impl Settings {
     pub fn new(args: ParsedArgs) -> Self {
-        let settings_path = Self::get_settings_path();
-        let settings = Self::load_settings_file(&settings_path);
-        
+        let settings_path = crate::paths::data_dir().map(|dir| dir.join("settings.json"));
+        let settings = settings_path.as_ref().map(Self::load_settings_file).unwrap_or_default();
         Self {
             settings,
             args,
@@ -96,31 +95,9 @@ impl Settings {
             settings_path,
         }
     }
-    
-    pub fn load() -> Self {
-        let settings_path = Self::get_settings_path();
-        let settings = Self::load_settings_file(&settings_path);
-        
-        Self {
-            settings,
-            args: ParsedArgs::default(),
-            altered: false,
-            settings_path,
-        }
-    }
 
-    pub(crate) fn get_settings_path() -> PathBuf {
-        if let Ok(data_dir) = std::env::var("XDG_DATA_HOME") {
-            PathBuf::from(data_dir).join("twitch-miner").join("settings.json")
-        } else if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("twitch-miner")
-                .join("settings.json")
-        } else {
-            PathBuf::from("settings.json")
-        }
+    pub fn load() -> Self {
+        Self::new(ParsedArgs::default())
     }
 
     fn load_settings_file(path: &PathBuf) -> SettingsFile {
@@ -154,16 +131,17 @@ impl Settings {
             return Ok(());
         }
 
-        // Create parent directory if it doesn't exist
-        if let Some(parent) = self.settings_path.parent() {
+        let path = self.settings_path.as_ref()
+            .ok_or_else(|| std::io::Error::other("Could not locate the user data directory"))?;
+        if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
 
         let content = serde_json::to_string_pretty(&self.settings)?;
-        crate::utils::write_private(&self.settings_path, content.as_bytes())?;
+        crate::utils::write_private(path, content.as_bytes())?;
         
         self.altered = false;
-        info!("Saved settings to {:?}", self.settings_path);
+        info!("Saved settings to {:?}", path);
         Ok(())
     }
 

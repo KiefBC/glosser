@@ -204,3 +204,70 @@ fn bundled_upgrade_moves_the_saved_session_once_and_respects_sign_out() {
     assert!(previous.is_file());
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
+    use std::{env, fs, process::Command};
+    use twitch_miner::{core::cache::ImageCache, paths::default_cookies_path};
+
+    const CHILD: &str = "GLOSSER_TEST_STORAGE";
+    if let Some(expected) = env::var_os(CHILD) {
+        let directory = PathBuf::from(expected);
+        let cookies = cookies_path().unwrap();
+        assert_eq!(cookies, directory.join("cookies"));
+        assert_eq!(default_cookies_path(), Some(cookies.clone()));
+        assert!(Source::detect() == Source::SignedOut);
+        store(&cookies, Some(("fixture", 123))).unwrap();
+        let mut source = Source::detect();
+        assert!(source == Source::Saved);
+        source.sign_out().unwrap();
+        assert!(Source::detect() == Source::SignedOut);
+
+        let mut settings = Settings::load();
+        settings.set_background_mining(true);
+        settings.save(false).unwrap();
+        assert!(Settings::load().background_mining());
+        assert!(directory.join("settings.json").is_file());
+        let _cache = ImageCache::default();
+        assert!(directory.join("cache").is_dir());
+        return;
+    }
+
+    let root = storage_path().with_extension("dir");
+    let launcher = root.join("launcher");
+    let data = root.join("User données");
+    let (variable, subdir) = if cfg!(windows) {
+        ("LOCALAPPDATA", "Glosser")
+    } else {
+        ("XDG_DATA_HOME", "twitch-miner")
+    };
+    let unrelated = launcher.join("cookies");
+    store(&unrelated, Some(("unrelated", 456))).unwrap();
+    let child = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "account::tests::desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session",
+            "--nocapture",
+        ])
+        .current_dir(&launcher)
+        .env_remove("TWITCH_AUTH_TOKEN")
+        .env(variable, &data)
+        .env(CHILD, data.join(subdir))
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    assert!(data.join(subdir).join("cookies").is_file());
+    assert_eq!(
+        CookieStorage::new(unrelated)
+            .get_cookie("auth-token")
+            .as_deref(),
+        Some("unrelated")
+    );
+    assert_eq!(fs::read_dir(launcher).unwrap().count(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
