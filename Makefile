@@ -5,27 +5,34 @@ ICONSET := $(RELEASE)/AppIcon.iconset
 ICON := $(RELEASE)/AppIcon.icns
 VERSION := $(shell awk -F '"' '/^version = / { print $$2; exit }' Cargo.toml)
 
-.PHONY: macos-app
+.PHONY: macos-app linux-app linux-deb linux-bin
 
 macos-app:
 	test "$$(uname -s)" = Darwin
-	cargo build --release --features gpui-ui --bin glosser --target-dir "$(CARGO_TARGET_DIR)"
+	cargo build --locked --release --features gpui-ui --bin glosser --target-dir "$(CARGO_TARGET_DIR)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(ICONSET)"
 	install -m 755 "$(RELEASE)/glosser" "$(APP)/Contents/MacOS/glosser"
 	sed 's/@VERSION@/$(VERSION)/g' packaging/macos/Info.plist > "$(APP)/Contents/Info.plist"
 	plutil -lint "$(APP)/Contents/Info.plist"
-	@set -e; if [ ! -s "$(ICON)" ] || ! cmp -s packaging/macos/AppIcon.svg "$(RELEASE)/AppIcon.svg"; then \
+	@set -e; if [ ! -s "$(ICON)" ] || ! cmp -s packaging/AppIcon.svg "$(RELEASE)/AppIcon.svg"; then \
 		for size in 16 32 128 256 512; do \
-			sips -s format png -Z "$$size" packaging/macos/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}.png" >/dev/null; \
-			sips -s format png -Z "$$((size * 2))" packaging/macos/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}@2x.png" >/dev/null; \
+			sips -s format png -Z "$$size" packaging/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}.png" >/dev/null; \
+			sips -s format png -Z "$$((size * 2))" packaging/AppIcon.svg --out "$(ICONSET)/icon_$${size}x$${size}@2x.png" >/dev/null; \
 		done; \
 		iconutil -c icns "$(ICONSET)" -o "$(ICON)"; \
-		cp packaging/macos/AppIcon.svg "$(RELEASE)/AppIcon.svg"; \
+		cp packaging/AppIcon.svg "$(RELEASE)/AppIcon.svg"; \
 	fi
 	cp "$(ICON)" "$(APP)/Contents/Resources/AppIcon.icns"
 	codesign --force --sign - "$(APP)"
 	codesign --verify --strict --verbose "$(APP)"
 	ditto -c -k --norsrc --keepParent "$(APP)" "$(RELEASE)/Glosser.zip"
+
+linux-bin:
+	test "$$(uname -s)" = Linux
+	cargo build --locked --release --features gpui-ui --bin glosser --target-dir "$(CARGO_TARGET_DIR)"
+
+linux-app linux-deb: linux-bin
+	packaging/linux/package "$(@:linux-%=%)" "$(RELEASE)" "$(VERSION)"
 
 .PHONY: test-core test-gui verify
 

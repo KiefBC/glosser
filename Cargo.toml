@@ -25,6 +25,7 @@ gpui-ui = [
     "dep:gpui", "dep:gpui-component", "dep:gpui-component-assets",
     "dep:tray-icon", "dep:notify-rust", "dep:winrt-toast-reborn",
     "dep:raw-window-handle", "dep:windows-sys", "dep:libc", "dep:wayland-client",
+    "dep:embed-resource", "dep:image", "dep:resvg",
 ]
 
 [dependencies]
@@ -89,6 +90,11 @@ wayland-client = { version = "0.31", optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 winrt-toast-reborn = { version = "0.3.8", optional = true }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = { version = "3", optional = true }
+image = { version = "0.25", default-features = false, features = ["ico"], optional = true }
+resvg = { version = "0.45", default-features = false, optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

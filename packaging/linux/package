@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+format=$1
+release=$(realpath "$2")
+version=$3
+arch=$(uname -m)
+name="Glosser-$version-linux-$arch"
+id=app.glosser.desktop
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+
+desktop-file-validate "packaging/linux/$id.desktop"
+case "$format" in
+    app) prefix="$stage/$name" ;;
+    deb) prefix="$stage/debian/glosser/usr" ;;
+    *) echo "Expected app or deb" >&2; exit 1 ;;
+esac
+install -Dm755 "$release/glosser" "$prefix/bin/glosser"
+install -Dm644 "packaging/linux/$id.desktop" "$prefix/share/applications/$id.desktop"
+install -Dm644 packaging/AppIcon.svg "$prefix/share/icons/hicolor/scalable/apps/$id.svg"
+
+if [ "$format" = app ]; then
+    tar --owner=0 --group=0 --numeric-owner -czf "$release/$name.tar.gz" -C "$stage" "$name"
+    echo "Created $release/$name.tar.gz"
+    exit
+fi
+
+# Discover the actual ABI requirements on the build distribution.
+cp packaging/linux/control.in "$stage/"
+cd "$stage"
+mkdir debian/glosser/DEBIAN
+printf 'Source: glosser\n\nPackage: glosser\nArchitecture: any\n' >debian/control
+shlibs=$(dpkg-shlibdeps -O debian/glosser/usr/bin/glosser)
+size=$(du -sk debian/glosser | cut -f1)
+# Debian orders a pre-release before the corresponding stable version with "~".
+deb_version=$(printf '%s' "$version" | sed 's/-/~/')
+sed -e "s/@SHLIBS@/${shlibs#shlibs:Depends=}/" \
+    -e "s/@ARCH@/$(dpkg --print-architecture)/" \
+    -e "s/@SIZE@/$size/" -e "s/@VERSION@/$deb_version/" \
+    control.in >debian/glosser/DEBIAN/control
+dpkg-deb --root-owner-group --build debian/glosser "$release/$name.deb"

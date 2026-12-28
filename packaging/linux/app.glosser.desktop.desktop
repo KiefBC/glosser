@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Glosser
+Comment=Track watch time and claim Twitch Drops
+Exec=glosser
+Icon=app.glosser.desktop
+Terminal=false
+Categories=Utility;
+Keywords=Twitch;Drops;Streaming;
+StartupWMClass=app.glosser.desktop
