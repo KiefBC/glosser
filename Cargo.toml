@@ -21,7 +21,11 @@ path = "src/gui/main.rs"
 required-features = ["gpui-ui"]
 
 [features]
-gpui-ui = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:tray-icon"]
+gpui-ui = [
+    "dep:gpui", "dep:gpui-component", "dep:gpui-component-assets",
+    "dep:tray-icon", "dep:notify-rust", "dep:winrt-toast-reborn",
+    "dep:raw-window-handle", "dep:windows-sys", "dep:libc",
+]
 
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"], optional = true }
@@ -70,8 +74,20 @@ regex = "1.10"
 sha2 = "0.10"
 urlencoding = "2.1.3"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = { version = "0.28", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# GPUI 0.2 uses xattr 0.2, which needs Linux ENOATTR (removed in libc 0.2.190).
+libc = { version = "=0.2.189", optional = true }
+# Use StatusNotifierItem on the session bus without running a second GTK event loop.
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"], optional = true }
+notify-rust = { version = "~4.18", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
+winrt-toast-reborn = { version = "0.3.8", optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

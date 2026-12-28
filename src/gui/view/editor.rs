@@ -181,21 +181,20 @@ impl Glosser {
             ))
             .child(heading("Storage"))
             .child(self.image_cache(cx));
-        #[cfg(target_os = "macos")]
         let general = general
-            .child(heading("Menu bar and notifications"))
-            .when(self.desktop.available(), |el| {
+            .child(heading("Background and notifications"))
+            .when(self.desktop.can_background(), |el| {
                 el.child(toggle(
                     "Keep mining when the window closes",
-                    "Reopen Glosser from the menu bar. Quit always stops mining.",
+                    crate::desktop::BACKGROUND_HELP,
                     settings.background_mining(),
                     cx,
                     Settings::set_background_mining,
                 ))
             })
-            .when(!self.desktop.available(), |el| {
+            .when(!self.desktop.can_background(), |el| {
                 el.child(label(
-                    "Menu bar unavailable. Closing the window will quit.",
+                    "Tray unavailable. Closing the window will quit.",
                     13.,
                     GOLD,
                 ))

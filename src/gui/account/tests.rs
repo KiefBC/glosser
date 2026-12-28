@@ -136,6 +136,23 @@ fn pasted_return_url_must_match_the_current_unexpired_login() {
 }
 
 #[test]
+fn manual_sign_in_links_share_the_pending_request_and_renew_expired_requests() {
+    let mut login = Login::new();
+    let original = login.authorize_url();
+    assert_eq!(login.link_for_copy(), original);
+    login.started -= LOGIN_LIMIT;
+    let renewed = login.link_for_copy();
+    assert_ne!(renewed, original);
+    assert_eq!(renewed, login.authorize_url());
+    assert!(!renewed.as_str().contains("access_token"));
+    let address = format!(
+        "https://www.twitch.tv/#access_token=example&state={}",
+        login.state
+    );
+    assert_eq!(login.check(&address).unwrap(), "example");
+}
+
+#[test]
 fn pasted_denial_must_match_the_current_twitch_login() {
     let login = Login::new();
     let denial = format!(

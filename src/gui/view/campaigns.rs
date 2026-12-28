@@ -35,10 +35,7 @@ impl Layout {
         let offset = -f32::from(state.base_handle.offset().y);
         let row = state
             .deferred_scroll_to_item
-            .map_or_else(
-                || (offset / ROW_HEIGHT) as usize,
-                |target| target.item_index,
-            )
+            .map_or((offset / ROW_HEIGHT) as usize, |target| target.item_index)
             .min(count.saturating_sub(1));
         let radius = (self.list_height / ROW_HEIGHT).ceil() as usize + 2;
         row.saturating_sub(radius)..(row + radius + 1).min(count)

@@ -142,7 +142,15 @@ impl Login {
 
     pub fn open(&self) -> Result<()> {
         webbrowser::open(self.authorize_url().as_str())
-            .map_err(|_| "Could not open your browser. Try again.")
+            .map_err(|_| "Could not open your browser. Copy the link and open it manually.")
+    }
+
+    fn link_for_copy(&mut self) -> Url {
+        // Preserve a pending browser request unless its return URL has expired.
+        if self.started.elapsed() >= LOGIN_LIMIT {
+            *self = Self::new();
+        }
+        self.authorize_url()
     }
 
     pub fn check(&self, address: &str) -> Result<String> {
@@ -279,6 +287,7 @@ pub enum Panel {
         login: Login,
         input: Entity<InputState>,
         error: Option<&'static str>,
+        copied: bool,
     },
     Verifying,
     Failed(&'static str),
@@ -340,8 +349,26 @@ impl Glosser {
             login,
             input,
             error,
+            copied: false,
         });
         cx.notify();
+    }
+
+    pub fn copy_login_link(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Panel::Login {
+            login,
+            error,
+            copied,
+            ..
+        }) = &mut self.panel
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                login.link_for_copy().into(),
+            ));
+            *copied = true;
+            *error = None;
+            cx.notify();
+        }
     }
 
     pub fn submit_login(&mut self, cx: &mut Context<Self>) {
@@ -349,6 +376,7 @@ impl Glosser {
             login,
             input,
             error,
+            ..
         }) = &mut self.panel
         else {
             return;

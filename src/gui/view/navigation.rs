@@ -124,18 +124,25 @@ impl Glosser {
                 )
             })
             .child(div().flex_1());
-        #[cfg(target_os = "macos")]
-        let bar = bar.when(self.desktop.available() && self.panel.is_none(), |el| {
-            let title = if self.closes_to_tray() {
-                "Hide · Closing also hides the window. ⌘Q to quit"
-            } else {
-                "Hide dashboard"
-            };
-            el.child(
-                tool("hide-dashboard", title, IconName::EyeOff, None)
-                    .on_click(cx.listener(|_, _, _, cx| cx.hide())),
-            )
-        });
+        let bar = bar.when(
+            self.desktop.can_background() && self.panel.is_none(),
+            |el| {
+                let title = if !self.closes_to_background() {
+                    crate::desktop::HIDE_LABEL
+                } else if cfg!(target_os = "macos") {
+                    "Hide · Closing also hides the window. ⌘Q to quit"
+                } else if cfg!(windows) {
+                    "Hide · Closing also hides the window. Ctrl+Q to quit"
+                } else {
+                    "Minimize · Closing also minimizes the window. Ctrl+Q to quit"
+                };
+                el.child(
+                    tool("hide-dashboard", title, IconName::EyeOff, None).on_click(
+                        cx.listener(|_, _, window, cx| crate::desktop::hide_dashboard(window, cx)),
+                    ),
+                )
+            },
+        );
         bar.when(self.panel.is_none(), |el| {
             el.child(
                 tool(

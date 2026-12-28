@@ -103,6 +103,8 @@ fn mono(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     label(text, size, color)
         .font_family(if cfg!(target_os = "macos") {
             "Menlo"
+        } else if cfg!(windows) {
+            "Consolas"
         } else {
             "monospace"
         })
@@ -285,7 +287,23 @@ impl Glosser {
 impl Render for Glosser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let layout = campaigns::Layout::new(viewport.width.into(), viewport.height.into());
+        let padding = gpui_component::window_paddings(window);
+        let client_title = cfg!(target_os = "linux")
+            && matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            )
+            && !window.is_fullscreen();
+        let width = viewport.width - padding.left - padding.right;
+        let height = viewport.height
+            - padding.top
+            - padding.bottom
+            - if client_title {
+                gpui_component::TITLE_BAR_HEIGHT
+            } else {
+                px(0.)
+            };
+        let layout = campaigns::Layout::new(width.into(), height.into());
         let signed_in = self.panel.is_none() && self.source != crate::Source::SignedOut;
         let library = signed_in && self.editor.is_none() && self.monitor.page == Page::Campaigns;
         let visible: Vec<_> = if library {
@@ -335,7 +353,17 @@ impl Render for Glosser {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.navigation(signed_in, viewport.width.into(), cx))
+            .when(client_title, |el| {
+                el.child(
+                    gpui_component::TitleBar::new()
+                        .bg(rgb(INK))
+                        .child(label(crate::APP_NAME, 13., MUTED))
+                        .on_close_window(
+                            cx.listener(|this, _, window, cx| this.close_dashboard(window, cx)),
+                        ),
+                )
+            })
+            .child(self.navigation(signed_in, width.into(), cx))
             .when(signed_in, |el| {
                 el.child(self.session(live, fraction, layout, cx))
                     .child(self.health(cx))

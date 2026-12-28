@@ -50,7 +50,7 @@ mod tests {
         if let Ok(signal) = std::env::var(CHILD) {
             assert!(matches!(signal.as_str(), "-INT" | "-TERM"));
             let (runtime, task) = listen().unwrap();
-            assert!(Command::new("/bin/kill")
+            assert!(Command::new("kill")
                 .args([signal, std::process::id().to_string()])
                 .status()
                 .unwrap()
