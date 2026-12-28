@@ -1,9 +1,9 @@
 <h1 align="center">
-  <img src="packaging/macos/AppIcon.svg" width="112" height="112" alt="Glosser app icon"><br>
+  <img src="packaging/AppIcon.svg" width="112" height="112" alt="Glosser app icon"><br>
   Glosser
 </h1>
 
-<p align="center">Track watch time and automatically claim Twitch Drops on your Mac.</p>
+<p align="center">Track watch time and automatically claim Twitch Drops on macOS, Linux and Windows.</p>
 
 <p align="center">
   <img src="assets/glosser.png" width="900" alt="Glosser showing the Winter chest for Albion Online at 65% (39 of 60 minutes), with campaigns on the left and rewards on the right">
@@ -13,15 +13,21 @@ Glosser finds eligible streams for your games and watches **one channel at a tim
 
 Glosser is an independent app. It is not affiliated with or endorsed by Twitch.
 
-## Install on macOS
+## Install
 
-To build the live monitor shown above, check out `main` and install Rust and the Xcode Command Line Tools. From the repository root, run the following command.
+Choose the download for your computer from [Releases](https://github.com/KiefBC/glosser/releases). If a release predates your platform, [build from source](packaging/README.md). Each filename includes the version in place of `*`.
 
-```sh
-make macos-app
-```
+| Computer | Download | How to open it |
+| --- | --- | --- |
+| Mac with Apple silicon | `Glosser-*-macos-arm64.zip` | Unzip and drag **Glosser** to **Applications**. |
+| Intel Mac | `Glosser-*-macos-x86_64.zip` | Unzip and drag **Glosser** to **Applications**. |
+| Windows x64 | `Glosser-*-windows-x86_64.zip` | Extract the ZIP and open **glosser.exe**. |
+| Debian or Ubuntu x64 | `Glosser-*-linux-x86_64.deb` | Run `sudo apt install ./Glosser-*-linux-x86_64.deb` from the download folder, then open **Glosser**. |
+| Other Linux x64 distributions | `Glosser-*-linux-x86_64.tar.gz` | Extract the archive, open its folder and run `./bin/glosser`. |
 
-Open `target/release/Glosser.app` or drag it into **Applications**. The build also creates `target/release/Glosser.zip`.
+**NixOS** users can run `nix-build` in the repository and then `./result/bin/glosser`. Under WSL, use WSLg to run the Linux app or extract the Windows ZIP on Windows. Each system keeps its own sign-in.
+
+Linux needs an X11 or Wayland desktop and a working Vulkan driver. See [Linux dependencies](packaging/README.md#linux) for the libraries used by the archive. Windows downloads are unsigned. Mac builds are ad hoc signed. You can check the downloaded file against the release’s `SHA256SUMS` with `Get-FileHash` in PowerShell, `sha256sum` on Linux, or `shasum -a 256` on macOS.
 
 ### If macOS blocks the first launch
 
@@ -31,15 +37,15 @@ If macOS reports malware or says the app is damaged, stop and check the download
 
 ## Sign in to Twitch
 
-1. Click **Sign in with Twitch**. Your default browser opens.
-2. Sign in on Twitch and approve the request. When Twitch returns you to its home page, press **⌘L** and **⌘C** to copy the entire address before navigating away.
+1. Click **Sign in with Twitch**. If your browser doesn’t open, click **Copy link** and paste that sign-in link into your browser.
+2. Sign in on Twitch and approve the request. When Twitch returns you to its home page, press **Ctrl+L** and **Ctrl+C** (**⌘L** and **⌘C** on macOS) to copy the entire address before navigating away.
 3. Within five minutes, paste the address into **Finish signing in** in Glosser and click **Continue**. If the link expires, click **Open Twitch again** and use the new address.
 
 **Keep the return URL private.** It contains your access token. Paste it only into Glosser, clear your clipboard afterward and keep it out of screenshots and bug reports.
 
 ## Start your first drop
 
-1. Open **Campaigns → Linked** and look for an active campaign. To link a game, switch to **All**, select its row and click **Link account** in the right panel. Finish linking in your browser, then press **⌘R** to refresh your inventory.
+1. Open **Campaigns → Linked** and look for an active campaign. To link a game, switch to **All**, select its row and click **Link account** in the right panel. Finish linking in your browser, then press **Ctrl+R** (**⌘R** on macOS) to refresh your inventory.
 2. Click **Mode** in the status bar to open **Settings → Priorities**.
    - To pick a game, keep **Priority only** and click **+ Add** beside a linked game.
    - To let Glosser choose, select **Ending soonest** and leave **Ranked games** empty.
@@ -49,9 +55,10 @@ If macOS reports malware or says the app is damaged, stop and check the download
 
 Once Glosser finds a stream, the top of the window shows the channel, game, current drop, watch time and campaign deadline. Click the game name under the channel to return to the active campaign.
 
-- **Campaigns** — Press **⌘F** to search by game or drop. Use **↑** and **↓** to browse rows and inspect rewards on the right without switching streams.
+- **Campaigns** — Press **Ctrl+F** (**⌘F** on macOS) to search by game or drop. Use **↑** and **↓** to browse rows and inspect rewards on the right without switching streams.
 - **Channels** — See which streams are online and have Drops enabled. Click **Switch** beside an eligible channel to watch it.
 - **Activity** — Review stream changes, reward claims and connection errors. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
+- **History** — Search confirmed claims for the current account by game or reward.
 
 The status bar shows whether Glosser is connected to Twitch, how many channels are online and when your inventory last updated. Click **Mode** to edit priorities or **Inventory** to refresh.
 
@@ -67,16 +74,33 @@ Ranked games take precedence in every mode. Use **Up** and **Down** to put your 
 
 ## Keep mining in the background
 
-Keep your Mac awake and online. Click **Hide dashboard** (the crossed-out eye beside **Settings**). To bring it back, click the Glosser icon in the macOS menu bar and choose **Show dashboard**. The drop in the icon is hollow when idle and filled while mining.
+Keep your computer awake and online. Click the crossed-out eye beside **Settings** to hide or minimize the dashboard.
 
-Closing the window stops mining by default. To change this, enable **Settings → General → Keep mining when the window closes** and click **Save & apply**.
+- **macOS** — Choose **Show dashboard** from the Glosser menu bar icon.
+- **Windows** — Click the Glosser tray icon to restore the dashboard. Right-click it for the menu.
+- **Linux** — Restore the minimized dashboard from the taskbar or window switcher. Desktops with a StatusNotifier tray also show the Glosser menu.
 
-Click **Stop mining** to end the session. Pressing **⌘Q** always stops mining and quits Glosser.
+Closing the window normally stops mining. To keep an active session running when you close the window or press **Ctrl+W** (**⌘W** on macOS), enable **Settings → General → Keep mining when the window closes** and click **Save & apply**. **Quit Glosser** and **Ctrl+Q** (**⌘Q** on macOS) always stop mining and exit.
+
+Use **Send test notification** in **Settings → General** to check alerts. Linux notifications require a desktop notification service. Windows registers Glosser for notifications under your user account on first use. On macOS, allow notifications from Script Editor.
+
+## Where your data lives
+
+Glosser stores settings, claim history, cached artwork and the saved Twitch session for your user account. Keep the `cookies` file private.
+
+| System | Storage |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/twitch-miner` or `~/.local/share/twitch-miner` |
+| Windows | `%LOCALAPPDATA%\Glosser` |
+| macOS | The app keeps its login in `~/Library/Application Support/Glosser`. Other data stays in `~/.local/share/twitch-miner` unless you set `XDG_DATA_HOME`. |
+
+On Linux and Windows the CLI and dashboard share the default session. Signing out removes that session. If you used an older CLI with a local `./cookies` file, sign in once in the dashboard or pass `--cookies ./cookies` to the CLI. The Mac CLI still defaults to `./cookies`.
 
 ## Troubleshooting
 
 - **Start mining is disabled.** Check the message under **Mining stopped**. Once inventory loads, make sure you have a linked game and add it to **Ranked games** if you use **Priority only**.
 - **No stream yet.** Check **Channels** for eligible live streams and **Activity** for connection or inventory errors. Use **Switch** to try another eligible channel.
 - **A campaign is missing.** Clear the search, select **All**, enable **Show completed** and check **Settings → Exclusions**.
+- **Blank Linux window.** Update your Vulkan driver or try a Wayland session. On Debian 12 with software rendering over X11, Mesa 22.3 can leave the window blank. Mesa 25 from [Debian Backports](https://packages.debian.org/bookworm-backports/mesa-vulkan-drivers) rendered the dashboard in our tests. See the [GPUI issue](https://github.com/zed-industries/gpui/issues/192).
 
-If you're still stuck, open an issue on GitHub with your macOS version, the Glosser version and the steps that led to the problem. Leave out sign-in URLs, cookies and access tokens.
+If you're still stuck, open an issue on GitHub with your operating system and version, the Glosser version and the steps that led to the problem. Leave out sign-in URLs, cookies and access tokens.

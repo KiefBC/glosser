@@ -27,7 +27,6 @@ try {
     if ($target -notmatch '^([^-]+)-pc-windows-') { throw 'Use a native Windows Rust toolchain.' }
     $arch = $Matches[1]
     if ($Verify) {
-        # GPUI also needs the SDK shader compiler when building its test dependencies.
         cargo test --locked --features gpui-ui
         if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed.' }
         cargo clippy --locked --features gpui-ui --all-targets --no-deps -- -D warnings

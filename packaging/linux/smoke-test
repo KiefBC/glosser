@@ -1,0 +1,36 @@
+#!/bin/sh
+# Run inside a fresh dbus-run-session and xvfb-run so no real account is used.
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export HOME="$work" XDG_DATA_HOME="$work/data" XDG_RUNTIME_DIR="$work"
+unset TWITCH_AUTH_TOKEN WAYLAND_DISPLAY ZED_HEADLESS
+
+# The desktop launcher, installed binary and tarball must all refer to the same app.
+tar -xzf "$1" -C "$work"
+binary=$(command -v glosser)
+cmp "$work"/Glosser-*/bin/glosser "$binary"
+desktop-file-validate /usr/share/applications/app.glosser.desktop.desktop
+test -s /usr/share/icons/hicolor/scalable/apps/app.glosser.desktop.svg
+cd "$work"
+"$binary" &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; rm -rf "$work"' EXIT
+window=$(timeout 30 xdotool search --sync --onlyvisible --name '^Glosser$')
+xprop -id "$window" WM_CLASS | grep -F '"app.glosser.desktop"'
+xdotool windowfocus --sync "$window"
+# A mapped Vulkan window can still be blank on an incompatible driver.
+for _ in $(seq 1 60); do
+    import -window "$window" "$work/window.png"
+    colors=$(identify -format '%k' "$work/window.png")
+    if [ "$colors" -gt 16 ]; then break; fi
+    sleep 0.25
+done
+if [ "$colors" -le 16 ]; then
+    echo "Glosser did not render the sign-in dashboard" >&2
+    exit 1
+fi
+xdotool key --clearmodifiers ctrl+q
+timeout 15 tail --pid="$app" -f /dev/null
+wait "$app"
+trap 'rm -rf "$work"' EXIT

@@ -1,0 +1,163 @@
+name: Desktop builds
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '3'
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: package
+        name: Check the release tag against Cargo.toml
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected tag v$version, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    # Keep the glibc and OpenSSL requirements compatible with Debian 12.
+    container: rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
+    steps:
+      - name: Install build tools and a virtual desktop
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git build-essential pkg-config libssl-dev \
+            libfontconfig1-dev libxkbcommon-x11-dev libx11-dev libwayland-dev \
+            desktop-file-utils libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
+            dbus-x11 xvfb xauth xdotool x11-utils procps xdg-utils imagemagick
+          rustup component add clippy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make verify CARGO_FLAGS=--locked
+      - run: make linux-app linux-deb
+      - name: Install, launch and quit the packaged dashboard
+        run: |
+          apt-get install -y --no-install-recommends ./target/release/Glosser-*.deb
+          # Debian 12's software renderer only presents to 24-bit X11 visuals.
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24 -extension Composite' \
+            packaging/linux/smoke-test target/release/Glosser-*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x86_64
+          path: |
+            target/release/Glosser-*.deb
+            target/release/Glosser-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  ubuntu:
+    needs: linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x86_64
+          path: dist
+      - name: Verify the Debian build on Ubuntu with a composited X11 visual
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./dist/Glosser-*.deb \
+            desktop-file-utils mesa-vulkan-drivers fonts-dejavu-core imagemagick \
+            dbus-x11 xvfb xauth xdotool x11-utils
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' \
+            packaging/linux/smoke-test dist/Glosser-*.tar.gz
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - run: rustup default stable
+      - run: .\packaging\windows\package.ps1 -Verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x86_64
+          path: target/release/Glosser-*-windows-x86_64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_BUILD_JOBS: '2'
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - run: rustup default stable
+      - run: make verify CARGO_FLAGS=--locked
+      - run: make macos-app
+      - name: Validate the app archive and label its architecture
+        run: |
+          unzip -tq target/release/Glosser.zip
+          mv target/release/Glosser.zip "target/release/Glosser-$VERSION-macos-$(uname -m).zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.runner }}
+          path: target/release/Glosser-*-macos-*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, linux, ubuntu, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Stage the five downloads and checksums for release review
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          files=(
+            "Glosser-$VERSION-linux-x86_64.deb"
+            "Glosser-$VERSION-linux-x86_64.tar.gz"
+            "Glosser-$VERSION-windows-x86_64.zip"
+            "Glosser-$VERSION-macos-arm64.zip"
+            "Glosser-$VERSION-macos-x86_64.zip"
+          )
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
+            --title "Glosser $VERSION" "${files[@]}" SHA256SUMS
