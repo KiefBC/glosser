@@ -58,7 +58,7 @@ make verify CARGO_FLAGS=--locked
 make macos-app
 ```
 
-The build creates `target/release/Glosser.app`, verifies its ad hoc signature and archives it as `target/release/Glosser.zip`. Build on the target architecture. The release workflow runs on both Intel and Apple silicon Macs.
+The build creates `target/release/Glosser.app`, verifies its ad hoc signature and archives it as `target/release/Glosser.zip`. Build on the target architecture. CI runs both commands in order on each of two Macs, one Intel and one Apple silicon. Each job retries Rust downloads and uploads the ZIP only after verification and packaging succeed.
 
 ## Releasing
 
