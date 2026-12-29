@@ -8,6 +8,7 @@ mod monitor;
 mod motion;
 mod navigation;
 mod session;
+mod water;
 
 pub(crate) use campaigns::neighbor;
 pub(crate) use motion::Motion;
