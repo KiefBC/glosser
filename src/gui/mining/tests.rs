@@ -86,9 +86,11 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
             .unwrap();
         let event = timeout(LIMIT, events.recv()).await.unwrap().unwrap();
         monitor.record(&event);
-        assert!(monitor.entries[0]
-            .message
-            .contains(&format!("{minutes} / 30 min")));
+        assert_eq!(monitor.entries.len(), 1);
+        assert_eq!(
+            monitor.entries[0].message,
+            "Watching Example on streamer · Cape"
+        );
         assert!(monitor.channels[0].watching);
         miner.apply(&mut inventory, event);
         let selected = inventory.visible().next().unwrap();
@@ -109,10 +111,10 @@ async fn progress_and_corrections_reach_filtered_dashboard_without_refresh() {
         assert_eq!(current.reward.minutes, minutes);
         assert_eq!(current.reward.required, 30);
     }
-    assert_eq!(monitor.entries.len(), 3);
     monitor.record(&Event::Finished(Ok(())));
     assert!(monitor.channels.is_empty());
-    assert_eq!(monitor.entries.len(), 4);
+    assert_eq!(monitor.entries.len(), 2);
+    assert_eq!(monitor.entries[0].message, "Mining stopped.");
     miner.stop();
     timeout(LIMIT, observer).await.unwrap().unwrap();
     release(&twitch).await;

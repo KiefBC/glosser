@@ -28,6 +28,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 - Fixed a Windows issue where Twitch sign-in succeeded but the dashboard showed **Inventory unavailable**.
 - Glosser starts under WSLg via X11 when the available Wayland protocol is too old.
 - Progress animations keep the exact starting value when the target changes, including on Windows.
+- **Activity** records channel and reward changes once. Watch time still updates in the live monitor without adding a new entry every minute.
 
 ### Security
 

@@ -43,8 +43,8 @@ impl Monitor {
     }
 
     pub fn clear(&mut self) {
+        // Keep the current status so the next progress tick doesn't replay it.
         self.entries.clear();
-        self.last_status.clear();
     }
 
     pub fn reject_switch(&mut self) {
@@ -61,11 +61,8 @@ impl Monitor {
                     "Inventory refresh failed. Showing the previous inventory.".to_owned()
                 } else if let Some(now) = &update.current {
                     format!(
-                        "Watching {} on {} · {} · {}",
-                        now.game,
-                        now.channel,
-                        now.reward.name,
-                        now.reward.watch_time()
+                        "Watching {} on {} · {}",
+                        now.game, now.channel, now.reward.name
                     )
                 } else {
                     update.status.clone()
@@ -98,7 +95,79 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        mining::{NowMining, Update},
+        model::Reward,
+    };
     use twitch_miner::core::twitch::ClaimedReward;
+
+    fn watching(channel: &str, reward: &str, minutes: i32) -> Event {
+        Event::Changed(Update {
+            current: Some(Box::new(NowMining {
+                channel: channel.into(),
+                game: "Albion Online".into(),
+                campaign_id: "winter".into(),
+                reward: Reward {
+                    name: reward.into(),
+                    minutes,
+                    required: 60,
+                    estimated: minutes % 2 == 1,
+                    ..Default::default()
+                },
+            })),
+            channels: Vec::new(),
+            status: "Selecting a stream…".into(),
+            inventory: None,
+            failed: false,
+            refreshing: false,
+        })
+    }
+
+    #[test]
+    fn activity_keeps_watch_changes_and_claims_without_minute_updates() {
+        let mut monitor = Monitor::default();
+        for minutes in 1..=12 {
+            monitor.record(&watching("first", "Dragonfire Chest", minutes));
+        }
+        assert_eq!(monitor.entries.len(), 1);
+        monitor.record(&Event::Claimed(ClaimedReward {
+            game: "Albion Online".into(),
+            reward: "Dragonfire Chest".into(),
+            claimed: 1,
+            total: 2,
+        }));
+        monitor.record(&watching("first", "Dragonfire Chest", 60));
+        monitor.record(&watching("first", "Silver Chest", 0));
+        monitor.record(&watching("second", "Silver Chest", 1));
+        assert_eq!(monitor.entries.len(), 4);
+        assert_eq!(
+            monitor.entries[0].message,
+            "Watching Albion Online on second · Silver Chest"
+        );
+        assert_eq!(
+            monitor.entries[1].message,
+            "Watching Albion Online on first · Silver Chest"
+        );
+        assert!(monitor.entries[2]
+            .message
+            .starts_with("Claimed Dragonfire Chest"));
+    }
+
+    #[test]
+    fn clearing_activity_does_not_reannounce_the_current_stream_until_a_restart() {
+        let mut monitor = Monitor::default();
+        monitor.record(&watching("first", "Chest", 1));
+        monitor.clear();
+        monitor.record(&watching("first", "Chest", 2));
+        assert!(monitor.entries.is_empty());
+        monitor.record(&Event::Finished(Ok(())));
+        monitor.record(&watching("first", "Chest", 3));
+        assert_eq!(monitor.entries.len(), 2);
+        assert_eq!(
+            monitor.entries[0].message,
+            "Watching Albion Online on first · Chest"
+        );
+    }
 
     #[test]
     fn activity_records_connections_claims_and_failures_without_duplicate_status_lines() {
