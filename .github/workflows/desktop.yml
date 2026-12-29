@@ -12,7 +12,6 @@ permissions:
 env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_BUILD_JOBS: '3'
 
 jobs:
   version:
@@ -20,7 +19,8 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: package
@@ -33,24 +33,51 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  linux:
+  # Tests and Clippy share a debug build. Release builds can start independently.
+  verify-linux:
     needs: version
     runs-on: ubuntu-24.04
     # Keep the glibc and OpenSSL requirements compatible with Debian 12.
-    container: rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
+    container: &bookworm rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
     steps:
-      - name: Install build tools and a virtual desktop
+      - &linux-tools
+        name: Install Linux build dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git build-essential pkg-config libssl-dev \
-            libfontconfig1-dev libxkbcommon-x11-dev libx11-dev libwayland-dev \
-            desktop-file-utils libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
-            dbus-x11 xvfb xauth xdotool x11-utils procps xdg-utils imagemagick
-          rustup component add clippy
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+            libfontconfig1-dev libxkbcommon-x11-dev libx11-dev libwayland-dev procps xdg-utils
+      - *checkout
+      - run: rustup component add clippy
       - run: make verify CARGO_FLAGS=--locked
+
+  verify:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - *checkout
+      - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - run: rustup default stable
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\packaging\windows\package.ps1 -VerifyOnly
+      - if: runner.os == 'macOS'
+        run: make verify CARGO_FLAGS=--locked
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    container: *bookworm
+    steps:
+      - *linux-tools
+      - *checkout
+      - name: Install packaging tools and a virtual desktop
+        run: |
+          apt-get install -y --no-install-recommends desktop-file-utils libvulkan1 \
+            mesa-vulkan-drivers fonts-dejavu-core dbus-x11 xvfb xauth xdotool x11-utils imagemagick
       - run: make linux-app linux-deb
       - name: Install, launch and quit the packaged dashboard
         run: |
@@ -71,9 +98,7 @@ jobs:
     needs: linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-x86_64
@@ -91,12 +116,10 @@ jobs:
     needs: version
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - *checkout
+      - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: rustup default stable
-      - run: .\packaging\windows\package.ps1 -Verify
+      - run: .\packaging\windows\package.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x86_64
@@ -112,15 +135,11 @@ jobs:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     env:
-      CARGO_BUILD_JOBS: '2'
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - *checkout
+      - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: rustup default stable
-      - run: make verify CARGO_FLAGS=--locked
       - run: make macos-app
       - name: Validate the app archive and label its architecture
         run: |
@@ -135,7 +154,7 @@ jobs:
 
   draft:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [version, linux, ubuntu, windows, macos]
+    needs: [version, verify-linux, verify, linux, ubuntu, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -1,5 +1,5 @@
 # Build a self-contained desktop executable with the native Windows Rust toolchain.
-param([switch]$Verify)
+param([switch]$Verify, [switch]$VerifyOnly)
 
 $ErrorActionPreference = 'Stop'
 $previousFxc = $env:GPUI_FXC_PATH
@@ -26,11 +26,12 @@ try {
     $target = (rustc -vV | Select-String '^host: (.+)$').Matches.Groups[1].Value
     if ($target -notmatch '^([^-]+)-pc-windows-') { throw 'Use a native Windows Rust toolchain.' }
     $arch = $Matches[1]
-    if ($Verify) {
+    if ($Verify -or $VerifyOnly) {
         cargo test --locked --features gpui-ui
         if ($LASTEXITCODE -ne 0) { throw 'Windows tests failed.' }
         cargo clippy --locked --features gpui-ui --all-targets --no-deps -- -D warnings
         if ($LASTEXITCODE -ne 0) { throw 'Windows Clippy checks failed.' }
+        if ($VerifyOnly) { return }
     }
     $release = Join-Path $metadata.target_directory 'release'
     $binary = Join-Path $release 'glosser.exe'
