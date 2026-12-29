@@ -22,6 +22,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Fixed
 
+- Fixed a Windows issue where Twitch sign-in succeeded but the dashboard showed **Inventory unavailable**.
 - Glosser starts under WSLg via X11 when the available Wayland protocol is too old.
 - Progress animations keep the exact starting value when the target changes, including on Windows.
 

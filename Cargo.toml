@@ -87,6 +87,8 @@ notify-rust = { version = "~4.18", optional = true }
 wayland-client = { version = "0.31", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# Without ALPN, Twitch can return an empty inventory response over Windows HTTP/1.1.
+reqwest = { version = "0.12", features = ["native-tls-alpn"] }
 raw-window-handle = { version = "0.6", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"], optional = true }
 winrt-toast-reborn = { version = "0.3.8", optional = true }
