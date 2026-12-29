@@ -56,10 +56,13 @@ pub struct Inventory {
 }
 
 fn sort_campaigns(campaigns: &mut [Campaign]) {
-    campaigns.sort_by_key(|c| match c.status.as_str() {
-        "Active" => (0, c.ends_at),
-        "Upcoming" => (1, c.starts_at),
-        _ => (2, c.ends_at),
+    campaigns.sort_unstable_by(|a, b| {
+        a.game
+            .chars()
+            .flat_map(char::to_lowercase)
+            .cmp(b.game.chars().flat_map(char::to_lowercase))
+            .then_with(|| a.ends_at.cmp(&b.ends_at))
+            .then_with(|| a.id.cmp(&b.id))
     });
 }
 
@@ -83,7 +86,6 @@ impl Inventory {
             changed = true;
         }
         if changed {
-            sort_campaigns(&mut snapshot.campaigns);
             self.rebuild_visible();
         }
         changed
@@ -257,6 +259,44 @@ mod tests {
     }
 
     #[test]
+    fn campaigns_stay_grouped_by_game_then_deadline_across_refreshes_and_filters() {
+        let mut state = Inventory::default();
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let entry = |id: &str, game: &str, hours, status| Campaign {
+            id: id.into(),
+            starts_at: now,
+            ends_at: now + chrono::Duration::hours(hours),
+            ..campaign(game, status)
+        };
+        let mut data = Dashboard {
+            campaigns: vec![
+                entry("late", "Rise Online World", 48, "Active"),
+                entry("other", "HITMAN", 72, "Active"),
+                entry("early", "rise online world", 12, "Upcoming"),
+                entry("first", "albion online", 96, "Active"),
+                entry("also", "Rise Online World", 12, "Active"),
+            ],
+            ..snapshot()
+        };
+        let ids = |state: &Inventory| state.visible().map(|c| c.id.clone()).collect::<Vec<_>>();
+        state.finish(Ok(data.clone()));
+        assert_eq!(ids(&state), ["first", "other", "also", "early", "late"]);
+        assert_eq!(state.selected.as_deref(), Some("first"));
+
+        state.change_filter(Filter::Linked);
+        state.search("rise");
+        assert_eq!(ids(&state), ["also", "early", "late"]);
+        state.selected = Some("early".into());
+        assert!(state.tick(now));
+        assert_eq!(ids(&state), ["also", "early", "late"]);
+        data.campaigns[0].ends_at = now + chrono::Duration::hours(1);
+        data.campaigns.reverse();
+        state.finish(Ok(data));
+        assert_eq!(ids(&state), ["late", "also", "early"]);
+        assert_eq!(state.selected.as_deref(), Some("early"));
+    }
+
+    #[test]
     fn history_search_matches_games_and_drops_independently_of_campaigns() {
         let mut state = Inventory::default();
         let mut data = snapshot();
@@ -345,7 +385,7 @@ mod tests {
         ready.required = 0;
         ready.claimable = true;
         state.finish(Ok(data));
-        assert_eq!(state.selected.as_deref(), Some("B"));
+        assert!(state.visible().any(|campaign| campaign.id == "B"));
     }
 
     #[test]
@@ -358,7 +398,7 @@ mod tests {
             ..reward()
         });
         state.finish(Ok(data.clone()));
-        assert_eq!(state.selected.as_deref(), Some("B"));
+        state.selected = Some("B".into());
         data.campaigns[1].drops[0].claimed = true;
         state.finish(Ok(data));
         assert_eq!(state.selected.as_deref(), Some("A"));
@@ -379,7 +419,7 @@ mod tests {
         data.campaigns[1].drops[0].name = "Silver Boots".into();
         state.finish(Ok(data));
         assert_eq!(state.visible().count(), 2);
-        assert_eq!(state.selected.as_deref(), Some("B"));
+        assert_eq!(state.selected.as_deref(), Some("A"));
         state.search("silver boots");
         assert_eq!(state.visible().count(), 1);
         assert!(!state.visible().next().unwrap().linked);
@@ -402,9 +442,10 @@ mod tests {
         }
         state.finish(Ok(data.clone()));
         let games = |state: &Inventory| state.visible().map(|c| c.game.clone()).collect::<Vec<_>>();
-        assert_eq!(games(&state), ["B", "A", "D", "C", "E"]);
+        assert_eq!(games(&state), ["A", "B", "C", "D", "E"]);
         state.change_filter(Filter::Linked);
-        assert_eq!(games(&state), ["B", "A", "C"]);
+        assert_eq!(games(&state), ["A", "B", "C"]);
+        state.selected = Some("B".into());
         data.campaigns[1].linked = false;
         state.finish(Ok(data));
         assert_eq!(state.selected.as_deref(), Some("A"));
@@ -418,6 +459,7 @@ mod tests {
     fn excluding_a_game_moves_selection_and_restoring_it_needs_no_refresh() {
         let mut state = Inventory::default();
         state.finish(Ok(snapshot()));
+        state.selected = Some("B".into());
         state.set_exclusions(&["B".into()].into());
         assert_eq!(state.selected.as_deref(), Some("A"));
         state.change_filter(Filter::Linked);
@@ -431,9 +473,10 @@ mod tests {
     fn filter_and_search_keep_a_visible_selection() {
         let mut state = Inventory::default();
         state.finish(Ok(snapshot()));
-        assert_eq!(state.selected.as_deref(), Some("B"));
+        state.selected = Some("B".into());
         state.search("  gOlDeN  ");
         assert_eq!(state.visible().count(), 2);
+        assert_eq!(state.selected.as_deref(), Some("B"));
         state.change_filter(Filter::Upcoming);
         assert_eq!(state.selected.as_deref(), Some("A"));
         state.search("B invitational");

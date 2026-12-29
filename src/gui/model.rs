@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use tokio::{runtime::Builder, sync::Mutex, time::timeout};
 use twitch_miner::{
     core::{
-        inventory::{DropsCampaign, TimedDrop},
+        inventory::TimedDrop,
         twitch::{AuthState, Claim, TwitchClient},
     },
     settings::Settings,
@@ -112,22 +112,16 @@ async fn refresh(
 
 impl Dashboard {
     pub(crate) fn from_client(client: &TwitchClient, now: DateTime<Utc>) -> Self {
-        let schedule = |campaign: &DropsCampaign| {
-            if !campaign.valid || now >= campaign.ends_at {
-                (2, campaign.ends_at, "Expired")
-            } else if now < campaign.starts_at {
-                (1, campaign.starts_at, "Upcoming")
-            } else {
-                (0, campaign.ends_at, "Active")
-            }
-        };
-        let mut inventory: Vec<_> = client.campaign_catalog().collect();
-        inventory
-            .sort_unstable_by(|a, b| schedule(a).cmp(&schedule(b)).then_with(|| a.id.cmp(&b.id)));
-        let campaigns = inventory
-            .into_iter()
+        let campaigns = client
+            .campaign_catalog()
             .map(|campaign| {
-                let (_, _, status) = schedule(campaign);
+                let status = if !campaign.valid || now >= campaign.ends_at {
+                    "Expired"
+                } else if now < campaign.starts_at {
+                    "Upcoming"
+                } else {
+                    "Active"
+                };
                 let mut drops: Vec<_> = campaign
                     .timed_drops
                     .values()
@@ -305,7 +299,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loads_ordered_snapshot_and_releases_client() {
+    async fn loads_campaign_statuses_and_ordered_rewards_and_releases_client() {
         let server = MockServer::start().await;
         let now = Utc::now();
         let start = now - chrono::Duration::hours(1);
@@ -380,22 +374,18 @@ mod tests {
         assert_eq!(dashboard.history[1].game.as_deref(), Some("Past game"));
         assert_eq!(dashboard.history[1].reward, "Boots");
         assert_eq!(dashboard.history[1].at, Some(start));
-        let campaigns = dashboard.campaigns;
-        assert_eq!(
-            campaigns
-                .iter()
-                .map(|c| c.status.as_str())
-                .collect::<Vec<_>>(),
-            ["Active", "Upcoming", "Expired"]
-        );
-        let live = &campaigns[0];
-        assert_eq!(live.id, "live");
+        let campaign = |id: &str| dashboard.campaigns.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(dashboard.campaigns.len(), 3);
+        assert_eq!(campaign("past").status, "Expired");
+        assert_eq!(campaign("soon").status, "Upcoming");
+        let live = campaign("live");
+        assert_eq!(live.status, "Active");
         assert_eq!(live.name, "Winter");
         assert_eq!(live.game, "Example");
         assert!(live.linked);
         assert!(live.account_link().is_none());
         assert_eq!(
-            campaigns[1].account_link().unwrap().as_str(),
+            campaign("soon").account_link().unwrap().as_str(),
             "https://accounts.example.com/connect?provider=twitch&game=12#drops"
         );
         assert_eq!(
