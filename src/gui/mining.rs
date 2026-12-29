@@ -10,7 +10,7 @@ use tokio::{
     time::timeout,
 };
 use twitch_miner::{
-    constants::State,
+    constants::{PriorityMode, State},
     core::twitch::{ClaimedReward, InventoryStatus, TwitchClient},
     settings::Settings,
 };
@@ -418,6 +418,26 @@ impl Miner {
     pub fn request_close(&mut self) -> bool {
         self.stop();
         !matches!(self, Self::Stopping)
+    }
+
+    pub fn change_mode(
+        &self,
+        settings: &mut Settings,
+        inventory: &crate::inventory::Inventory,
+        mode: PriorityMode,
+    ) -> Outcome {
+        if settings.priority_mode() == mode {
+            return Ok(());
+        }
+        let mut draft = settings.clone();
+        draft.set_priority_mode(mode);
+        // Don't interrupt a running session with an empty ranked queue.
+        if matches!(self, Self::Active { .. }) && mode == PriorityMode::PriorityOnly {
+            priorities::validate(&draft, inventory)?;
+        }
+        self.save_settings(settings, &mut draft)?;
+        *settings = draft;
+        Ok(())
     }
 
     pub fn save_settings(&self, current: &Settings, draft: &mut Settings) -> Outcome {

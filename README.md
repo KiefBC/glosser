@@ -48,10 +48,10 @@ If macOS reports malware or says the app is damaged, stop and check the download
 ## Start your first drop
 
 1. Open **Campaigns → Linked** and look for an active campaign. To link a game, switch to **All**, select its row and click **Link account** in the right panel. Finish linking in your browser, then press **Ctrl+R** (**⌘R** on macOS) to refresh your inventory.
-2. Click **Mode** in the status bar to open **Settings → Priorities**.
-   - To pick a game, keep **Priority only** and click **+ Add** beside a linked game.
-   - To let Glosser choose, select **Ending soonest** and leave **Ranked games** empty.
-3. Click **Save & apply**, then **Start mining** at the top right of the live monitor.
+2. Choose how Glosser picks games.
+   - To pick a game, open **Settings → Priorities**, choose **Priority only**, click **+ Add** beside a linked game and click **Save & apply**.
+   - To let Glosser choose, leave **Ranked games** empty and choose **Mode → Ending soonest** in the status bar.
+3. Click **Start mining** at the top right of the live monitor.
 
 ## Use the live monitor
 
@@ -62,7 +62,7 @@ Once Glosser finds a stream, the top of the window shows the channel, game, curr
 - **Activity** — Review stream changes, reward claims and connection errors. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
 - **History** — Search confirmed claims for the current account by game or reward.
 
-The status bar shows whether Glosser is connected to Twitch, how many channels are online and when your inventory last updated. Click **Mode** to edit priorities or **Inventory** to refresh.
+The status bar shows whether Glosser is connected to Twitch, how many channels are online and when your inventory last updated. Click **Inventory** to refresh. Select **Mode** to change and save the mining mode immediately, even while mining. With Settings open, **Draft mode** changes take effect when you click **Save & apply**.
 
 ### Choose what to mine next
 

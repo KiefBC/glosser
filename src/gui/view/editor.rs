@@ -298,21 +298,12 @@ impl Glosser {
         column()
             .flex_none()
             .gap_2()
-            .child(
-                row().gap_2().children(
-                    [
-                        PriorityMode::EndingSoonest,
-                        PriorityMode::PriorityOnly,
-                        PriorityMode::LowAvblFirst,
-                    ]
-                    .map(|m| {
-                        let label = priorities::mode_label(m);
-                        action(label.into(), label, m == mode, cx, move |settings| {
-                            settings.set_priority_mode(m)
-                        })
-                    }),
-                ),
-            )
+            .child(row().gap_2().children(priorities::MODES.map(|m| {
+                let label = priorities::mode_label(m);
+                action(label.into(), label, m == mode, cx, move |settings| {
+                    settings.set_priority_mode(m)
+                })
+            })))
             .child(label(explanation, 13., MUTED))
             .child(heading(format!("Ranked games  ·  {count}")))
             .when(ranked.is_empty(), |el| {

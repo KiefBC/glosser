@@ -416,6 +416,7 @@ impl Render for Glosser {
                 },
             )
             .child(page)
+            .children(gpui_component::Root::render_notification_layer(window, cx))
     }
 }
 

@@ -285,7 +285,6 @@ async fn state_changes_do_not_redate_inventory_or_replace_the_filtered_list() {
 
 #[tokio::test]
 async fn priority_only_requires_a_linked_ranked_game_independent_of_search() {
-    use twitch_miner::constants::PriorityMode;
     let client = watching().await;
     let mut inventory = Inventory::default();
     inventory.finish(Ok(Dashboard::from_client(
@@ -326,8 +325,50 @@ async fn priority_only_requires_a_linked_ranked_game_independent_of_search() {
 }
 
 #[tokio::test]
+async fn mode_menu_keeps_the_active_session_when_no_ranked_game_is_available() {
+    let twitch = watching().await;
+    let mut inventory = Inventory::default();
+    inventory.finish(Ok(Dashboard::from_client(
+        &*twitch.lock().await,
+        Utc::now(),
+    )));
+    let (miner, mut commands, _cancel) = worker();
+    let mut settings = Settings::load();
+    settings.set_priority_mode(PriorityMode::EndingSoonest);
+    settings.set_priority(vec!["Unlinked".into()]);
+    settings.set_exclude(Default::default());
+    assert!(miner
+        .change_mode(&mut settings, &inventory, PriorityMode::PriorityOnly)
+        .is_err());
+    assert_eq!(settings.priority_mode(), PriorityMode::EndingSoonest);
+    assert_eq!(settings.priority(), ["Unlinked"]);
+    assert!(commands.try_recv().is_err());
+    release(&twitch).await;
+}
+
+#[test]
+fn mode_menu_skips_reselection_and_preserves_settings_when_the_worker_is_busy() {
+    let (miner, mut commands, _cancel) = worker();
+    let inventory = Inventory::default();
+    let mut settings = Settings::load();
+    settings.set_priority_mode(PriorityMode::EndingSoonest);
+    let Miner::Active { session, .. } = &miner else {
+        unreachable!()
+    };
+    assert!(session.refresh());
+    miner
+        .change_mode(&mut settings, &inventory, PriorityMode::EndingSoonest)
+        .unwrap();
+    assert!(miner
+        .change_mode(&mut settings, &inventory, PriorityMode::LowAvblFirst)
+        .is_err());
+    assert_eq!(settings.priority_mode(), PriorityMode::EndingSoonest);
+    assert!(matches!(commands.try_recv(), Ok(Command::Refresh)));
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn applying_priorities_reselects_the_stream_and_clears_the_previous_title() {
-    use twitch_miner::constants::PriorityMode;
     let twitch = watching().await;
     let changes = twitch.lock().await.subscribe_updates();
     let (mut miner, commands, _cancel) = worker();
