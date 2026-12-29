@@ -5,6 +5,15 @@ on:
   workflow_dispatch:
   push:
     tags: ['v*']
+    # A PR's caches are private to its merge ref. Seed shared dependencies on
+    # main when build inputs change. GitHub ignores path filters on tag pushes.
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - rust-toolchain*
+      - .github/workflows/desktop.yml
 
 permissions:
   contents: read
@@ -51,9 +60,18 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends git build-essential pkg-config libssl-dev \
-            libfontconfig1-dev libxkbcommon-x11-dev libx11-dev libwayland-dev procps xdg-utils
+            libfontconfig1-dev libxkbcommon-x11-dev libx11-dev libwayland-dev procps xdg-utils zstd
       - *checkout
       - run: rustup component add clippy
+      # The action separates jobs, architectures and toolchains, and drops
+      # workspace outputs before saving. Tags and fork PRs only restore.
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: >-
+            ${{ github.ref == 'refs/heads/main' ||
+                (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
       - run: make verify CARGO_FLAGS=--locked
 
   verify:
@@ -67,6 +85,7 @@ jobs:
       - *checkout
       - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
       - run: rustup default stable
+      - *rust-cache
       - if: runner.os == 'Windows'
         shell: pwsh
         run: .\packaging\windows\package.ps1 -VerifyOnly
@@ -84,6 +103,7 @@ jobs:
         run: |
           apt-get install -y --no-install-recommends desktop-file-utils libvulkan1 \
             mesa-vulkan-drivers fonts-dejavu-core dbus-x11 xvfb xauth xdotool x11-utils imagemagick
+      - *rust-cache
       - run: make linux-app linux-deb
       - name: Install, launch and quit the packaged dashboard
         run: |
@@ -125,6 +145,7 @@ jobs:
       - *checkout
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: rustup default stable
+      - *rust-cache
       - run: .\packaging\windows\package.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -146,6 +167,7 @@ jobs:
       - *checkout
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - run: rustup default stable
+      - *rust-cache
       - run: make macos-app
       - name: Validate the app archive and label its architecture
         run: |
