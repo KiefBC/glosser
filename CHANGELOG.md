@@ -12,6 +12,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 - The **History** tab lists claimed drops for the signed-in account, newest first. Search by game or reward name. Rewards shared across campaigns appear once.
 - Turn off **Auto-claim drops** to claim rewards manually in your Twitch inventory. Automatic claiming stays on by default.
 - Use **Clear image cache** in Settings to remove downloaded campaign covers and reward images. Glosser reloads them as needed.
+- Sort **Channels** by channel name, game or viewer count. Click the same header again to reverse the order. The channel you're watching stays first.
 
 ### Changed
 
