@@ -1,3 +1,7 @@
+mod channels;
+
+pub use channels::{ChannelColumn, Direction};
+
 use crate::mining::{ChannelRow, Event};
 use chrono::Utc;
 use std::collections::VecDeque;
@@ -20,6 +24,7 @@ pub struct Entry {
 pub struct Monitor {
     pub page: Page,
     pub channels: Vec<ChannelRow>,
+    channel_sort: Option<(ChannelColumn, Direction)>,
     pub entries: VecDeque<Entry>,
     pub switch_error: Option<&'static str>,
     last_status: String,
@@ -56,7 +61,7 @@ impl Monitor {
     pub fn record(&mut self, event: &Event) {
         match event {
             Event::Changed(update) => {
-                self.channels.clone_from(&update.channels);
+                self.update_channels(&update.channels);
                 let message = if update.failed {
                     "Inventory refresh failed. Showing the previous inventory.".to_owned()
                 } else if let Some(now) = &update.current {

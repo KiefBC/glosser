@@ -58,7 +58,7 @@ If macOS reports malware or says the app is damaged, stop and check the download
 Once Glosser finds a stream, the top of the window shows the channel, game, current drop, watch time and campaign deadline. Click the game name under the channel to return to the active campaign.
 
 - **Campaigns** — Press **Ctrl+F** (**⌘F** on macOS) to search by game or drop. Use **↑** and **↓** to browse rows and inspect rewards on the right without switching streams.
-- **Channels** — See which streams are online and have Drops enabled. Click **Switch** beside an eligible channel to watch it.
+- **Channels** — Click **Channel**, **Game** or **Viewers** to sort, then click again to reverse the order. The channel you're watching stays first. Click **Switch** beside an eligible channel to watch it.
 - **Activity** — Review stream changes, reward claims and connection errors. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
 - **History** — Search confirmed claims for the current account by game or reward.
 

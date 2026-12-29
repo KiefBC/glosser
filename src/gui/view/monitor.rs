@@ -1,5 +1,8 @@
 use super::*;
-use crate::mining::ChannelRow;
+use crate::{
+    mining::ChannelRow,
+    monitor::{ChannelColumn, Direction},
+};
 
 impl Glosser {
     fn monitor_list(&self, id: &'static str, items: impl IntoIterator<Item = Div>) -> Div {
@@ -16,6 +19,38 @@ impl Glosser {
                     .children(items),
             )
             .vertical_scrollbar(&self.monitor_scroll)
+    }
+
+    fn sort_header(&self, column: ChannelColumn, cx: &Context<Self>) -> impl IntoElement {
+        let title = match column {
+            ChannelColumn::Channel => "Channel",
+            ChannelColumn::Game => "Game",
+            ChannelColumn::Viewers => "Viewers",
+        };
+        let (symbol, color) = match self.monitor.channel_direction(column) {
+            Some(Direction::Ascending) => (IconName::ArrowUp, ACCENT),
+            Some(Direction::Descending) => (IconName::ArrowDown, ACCENT),
+            None => (IconName::ChevronsUpDown, MUTED),
+        };
+        row()
+            .id(title)
+            .w_full()
+            .h(px(30.))
+            .gap_1()
+            .cursor_pointer()
+            .hover(|el| el.underline())
+            .child(label(title, 13., color))
+            .child(icon(symbol, 13., color))
+            .tooltip(|window, cx| {
+                Tooltip::new("Sort channels · Watched channel stays first").build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.focus.focus(window);
+                this.monitor.sort_channels_by(column);
+                this.channel_scroll
+                    .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                cx.notify();
+            }))
     }
 
     pub(super) fn channel_list(&self, cx: &Context<Self>) -> Div {
@@ -60,11 +95,18 @@ impl Glosser {
             })
             .when(!channels.is_empty(), |el| {
                 el.child(
-                    channel_line("Channel", "Game", "Status", "Drops", "Viewers", MUTED)
-                        .h(px(32.))
-                        .flex_none()
-                        .bg(rgb(PANEL))
-                        .child(label("Selection", 12., MUTED).w(px(92.)).text_center()),
+                    channel_line(
+                        self.sort_header(ChannelColumn::Channel, cx),
+                        self.sort_header(ChannelColumn::Game, cx),
+                        "Status",
+                        "Drops",
+                        self.sort_header(ChannelColumn::Viewers, cx),
+                        MUTED,
+                    )
+                    .h(px(32.))
+                    .flex_none()
+                    .bg(rgb(PANEL))
+                    .child(label("Selection", 12., MUTED).w(px(92.)).text_center()),
                 )
                 .child(
                     div()
@@ -113,11 +155,11 @@ impl Glosser {
             MUTED
         };
         channel_line(
-            &channel.name,
-            &channel.game,
+            label(channel.name.clone(), 13., color).truncate(),
+            label(channel.game.clone(), 13., color).truncate(),
             channel.status,
             drops,
-            &viewers,
+            label(viewers, 12., color),
             color,
         )
         .h(px(46.))
@@ -223,11 +265,11 @@ impl Glosser {
 }
 
 fn channel_line(
-    name: &str,
-    game: &str,
-    status: &str,
-    drops: &str,
-    viewers: &str,
+    name: impl IntoElement,
+    game: impl IntoElement,
+    status: &'static str,
+    drops: &'static str,
+    viewers: impl IntoElement,
     color: u32,
 ) -> Div {
     row()
@@ -236,21 +278,11 @@ fn channel_line(
         .px_3()
         .border_b_1()
         .border_color(rgb(LINE))
-        .child(
-            label(name.to_owned(), 13., color)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
-        .child(
-            label(game.to_owned(), 13., color)
-                .flex_1()
-                .min_w_0()
-                .truncate(),
-        )
-        .child(label(status.to_owned(), 12., color).w(px(72.)))
-        .child(label(drops.to_owned(), 12., color).w(px(62.)))
-        .child(label(viewers.to_owned(), 12., color).w(px(72.)))
+        .child(div().flex_1().min_w_0().child(name))
+        .child(div().flex_1().min_w_0().child(game))
+        .child(label(status, 12., color).w(px(72.)))
+        .child(label(drops, 12., color).w(px(62.)))
+        .child(div().w(px(72.)).child(viewers))
 }
 
 #[cfg(test)]
