@@ -16,7 +16,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 ### Changed
 
 - Glosser’s logo, app icon, primary buttons, selections and progress bars now use the Blue Crossing palette, with gradients from ice blue to cobalt and navy.
-- The live mining bar fills with gentle blue and mint waves that settle between watch-time updates and pause in the background.
+- The live mining bar keeps a solid, full-height blue-to-mint fill. Only its leading edge ripples as watch time advances.
 - Windows keeps settings, claim history, cached artwork and the encrypted login in `GlosserData` beside the portable EXE. First launch imports data saved by earlier Windows builds.
 - The Linux dashboard and CLI share data regardless of the launch directory. On Windows they share data when installed in the same folder.
 - The desktop app is now **Glosser**. The Cargo package and desktop executable are named `glosser`, and the macOS build produces `Glosser.app` and `Glosser.zip`. Existing sign-ins and preferences carry over.

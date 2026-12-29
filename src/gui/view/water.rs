@@ -7,6 +7,7 @@ use std::{
 
 const HEIGHT: f32 = 12.;
 const RADIUS: f32 = 2.;
+const TIP_WIDTH: f32 = 12.;
 const RIPPLE_DURATION: Duration = Duration::from_secs(6);
 
 pub(super) fn bar(fraction: f32, minutes: i32) -> Div {
@@ -19,37 +20,45 @@ pub(super) fn bar(fraction: f32, minutes: i32) -> Div {
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
-                    if bounds.size.width <= px(0.) {
+                    let width = f32::from(bounds.size.width);
+                    if width <= 0. {
                         return;
                     }
                     let fill = gradient([rgb(HIGHLIGHT[1]), rgb(MINT)]);
-                    if fraction >= 1. || bounds.size.width <= px(2. * RADIUS) {
-                        let radius = px(RADIUS).min(bounds.size.width / 2.);
-                        window.paint_quad(gpui::fill(bounds, fill).corner_radii(radius));
+                    let tip = tip_width(width, fraction);
+                    let mut body = bounds;
+                    // Overlap the tip with the rounded end so there is no seam.
+                    body.size.width -= px((tip - RADIUS).max(0.));
+                    let radius = px(RADIUS.min(width / 2.));
+                    window.paint_quad(gpui::fill(body, fill).corner_radii(radius));
+                    if tip == 0. {
                         return;
                     }
                     let phase = ripple_phase(minutes, window, cx);
-                    wave(
-                        window,
-                        bounds,
-                        gradient([rgb(HIGHLIGHT[0]), rgb(0xa5f5e7)]),
-                        |x| crest(x, phase),
-                    );
-                    wave(window, bounds, fill, |x| surface(x, phase));
+                    wave(window, bounds, tip, rgb(0xb2f8ea), |y| crest(y, phase));
+                    wave(window, bounds, tip, rgb(MINT), |y| surface(y, phase));
                 },
             )
-            // The surface can move vertically, but never past the current watch time.
             .w(relative(fraction))
             .h_full(),
         )
 }
 
-fn crest(x: f32, phase: f32) -> f32 {
-    0.22 + 0.15 * (TAU * x / 84. + phase).sin()
+fn tip_width(width: f32, fraction: f32) -> f32 {
+    if fraction >= 1. || width <= 2. * RADIUS {
+        0.
+    } else {
+        TIP_WIDTH.min(width / 2.)
+    }
 }
 
-fn surface(x: f32, phase: f32) -> f32 {
-    0.38 + 0.18 * (TAU * x / 66. - 2. * phase).sin() + 0.05 * (TAU * x / 30. + phase).sin()
+// Each profile runs down the bar, returning a horizontal position inside the tip.
+fn crest(y: f32, phase: f32) -> f32 {
+    0.78 + 0.22 * (TAU * y + phase).sin()
+}
+
+fn surface(y: f32, phase: f32) -> f32 {
+    0.49 + 0.25 * (TAU * y + phase - 0.8).sin()
 }
 
 fn ripple_phase(minutes: i32, window: &mut Window, cx: &mut App) -> f32 {
@@ -78,39 +87,30 @@ fn ripple_phase(minutes: i32, window: &mut Window, cx: &mut App) -> f32 {
 
 fn phase_at(elapsed: Duration) -> f32 {
     let t = elapsed.min(RIPPLE_DURATION).as_secs_f32() / RIPPLE_DURATION.as_secs_f32();
-    // Ease back to the original surface so the next update starts without a jump.
+    // Ease back to the original shape so the next update starts without a jump.
     TAU * t * (2. - t)
 }
 
 fn wave(
     window: &mut Window,
     bounds: Bounds<Pixels>,
-    fill: Background,
-    surface: impl Fn(f32) -> f32,
+    tip: f32,
+    color: Rgba,
+    profile: impl Fn(f32) -> f32,
 ) {
-    let width = f32::from(bounds.size.width);
-    let height = f32::from(bounds.size.height);
-    let p = |x, y| bounds.origin + point(px(x), px(y));
+    let origin = bounds.top_right() - point(px(tip), px(0.));
+    let p = |x, y| origin + point(px(tip * x), bounds.size.height * y);
     let mut path = PathBuilder::fill();
-    let r = RADIUS;
-    let left = height * surface(r);
-    path.move_to(p(0., height - r));
-    path.line_to(p(0., left + r));
-    path.curve_to(p(r, left), p(0., left));
-    let steps = ((width - 2. * r) / 4.).ceil() as usize;
-    for i in 1..=steps {
-        let x = r + (width - 2. * r) * i as f32 / steps as f32;
-        path.line_to(p(x, height * surface(x)));
+    path.move_to(p(0., 0.));
+    let steps = f32::from(bounds.size.height).ceil().max(1.) as usize;
+    for i in 0..=steps {
+        let y = i as f32 / steps as f32;
+        path.line_to(p(profile(y), y));
     }
-    let right = height * surface(width - r);
-    path.curve_to(p(width, right + r), p(width, right));
-    path.line_to(p(width, height - r));
-    path.curve_to(p(width - r, height), p(width, height));
-    path.line_to(p(r, height));
-    path.curve_to(p(0., height - r), p(0., height));
+    path.line_to(p(0., 1.));
     path.close();
     if let Ok(path) = path.build() {
-        window.paint_path(path, fill);
+        window.paint_path(path, color);
     }
 }
 
@@ -119,7 +119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ripples_move_then_settle_at_their_starting_levels() {
+    fn ripples_move_then_settle_at_their_starting_positions() {
         let start = phase_at(Duration::ZERO);
         let moving = phase_at(Duration::from_millis(500));
         let settled = phase_at(RIPPLE_DURATION);
@@ -131,14 +131,23 @@ mod tests {
     }
 
     #[test]
-    fn both_waves_leave_room_for_the_rounded_ends() {
+    fn only_the_leading_edge_of_a_partial_fill_can_ripple() {
+        assert_eq!(tip_width(0., 0.), 0.);
+        assert_eq!(tip_width(2., 0.01), 0.);
+        assert_eq!(tip_width(8., 0.02), 4.);
+        assert_eq!(tip_width(300., 0.6), TIP_WIDTH);
+        assert_eq!(tip_width(500., 1.), 0.);
+    }
+
+    #[test]
+    fn the_mint_fill_and_its_highlight_stay_inside_the_tip_at_every_height() {
         for step in 0..=100 {
             let phase = TAU * step as f32 / 100.;
-            for x in 0..=500 {
-                for level in [crest(x as f32, phase), surface(x as f32, phase)] {
-                    let y = HEIGHT * level;
-                    assert!(y >= 0. && y + 2. * RADIUS <= HEIGHT);
-                }
+            for row in 0..=100 {
+                let y = row as f32 / 100.;
+                let fill = surface(y, phase);
+                let highlight = crest(y, phase);
+                assert!(0. < fill && fill < highlight && highlight <= 1.);
             }
         }
     }
