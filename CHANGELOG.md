@@ -21,6 +21,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 - The desktop app is now **Glosser**. The Cargo package and desktop executable are named `glosser`, and the macOS build produces `Glosser.app` and `Glosser.zip`. Existing sign-ins and preferences carry over.
 - The live monitor keeps the active channel, current drop and watch time visible while you browse other campaigns.
 - Deadline warnings now account for each drop's deadline and the watch time needed to complete prerequisite drops.
+- Desktop CI runs tests and Clippy alongside packaging on Linux, Windows and both Mac architectures. Draft releases still require every check to pass.
 
 ### Fixed
 
