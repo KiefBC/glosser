@@ -39,7 +39,7 @@ impl Motion {
         let Some(start) = self.started else {
             return self.to;
         };
-        let elapsed = now.duration_since(start).as_secs_f32() / 0.48;
+        let elapsed = now.duration_since(start).as_secs_f32() / 0.72;
         if elapsed == 0. {
             // Avoid rounding the previous frame through a new target on retarget.
             self.from

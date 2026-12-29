@@ -168,14 +168,7 @@ impl Glosser {
                     )
                     .child(mono(reward_state(reward), 14., MINT).flex_none()),
             )
-            .child(
-                div()
-                    .h(px(6.))
-                    .rounded(px(2.))
-                    .bg(rgb(TRACK))
-                    .overflow_hidden()
-                    .child(div().h_full().w(relative(fraction)).bg(rgb(MINT))),
-            )
+            .child(water::bar(fraction, reward.minutes))
             .child(
                 row()
                     .justify_between()
