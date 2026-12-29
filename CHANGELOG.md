@@ -26,6 +26,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Fixed
 
+- During mining, **Settings** and the **Mode** menu both prevent **Priority only** changes that would leave no linked game ranked.
 - Fixed a Windows issue where Twitch sign-in succeeded but the dashboard showed **Inventory unavailable**.
 - Glosser starts under WSLg via X11 when the available Wayland protocol is too old.
 - Progress animations keep the exact starting value when the target changes, including on Windows.

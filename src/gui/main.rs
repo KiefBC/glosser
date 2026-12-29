@@ -351,7 +351,10 @@ impl Glosser {
         if proxy.as_deref() != editor.draft.proxy() {
             editor.draft.set_proxy(proxy);
         }
-        match self.miner.save_settings(&self.settings, &mut editor.draft) {
+        match self
+            .miner
+            .save_settings(&self.settings, &mut editor.draft, &self.inventory)
+        {
             Ok(()) => {
                 self.monitor.log("Settings saved.");
                 self.settings = self.editor.take().unwrap().draft;

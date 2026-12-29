@@ -321,9 +321,10 @@ impl Glosser {
 
     pub(super) fn settings_editor(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let draft = &editor.draft;
-        let error = editor
-            .error
-            .or_else(|| priorities::validate(draft, &self.inventory).err());
+        let priority_error = priorities::validate(draft, &self.inventory).err();
+        let can_save =
+            priority_error.is_none() || !self.miner.requires_rank_validation(&self.settings, draft);
+        let error = editor.error.or(priority_error);
         let sidebar = column()
             .flex_none()
             .w(px(168.))
@@ -406,16 +407,23 @@ impl Glosser {
                     )
                     .child(cancel)
                     .child(
-                        label("Save & apply", 13., ACTION_INK)
-                            .id("save-settings")
-                            .flex_none()
-                            .rounded_md()
-                            .px_4()
-                            .py_2()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .cursor_pointer()
-                            .map(primary_fill)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                        label(
+                            "Save & apply",
+                            13.,
+                            if can_save { ACTION_INK } else { MUTED },
+                        )
+                        .id("save-settings")
+                        .flex_none()
+                        .rounded_md()
+                        .px_4()
+                        .py_2()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(!can_save, |el| el.bg(rgb(SURFACE)))
+                        .when(can_save, |el| {
+                            primary_fill(el)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx)))
+                        }),
                     ),
             );
         div().flex().flex_1().min_h_0().child(sidebar).child(form)

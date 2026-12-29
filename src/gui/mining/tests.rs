@@ -368,6 +368,51 @@ fn mode_menu_skips_reselection_and_preserves_settings_when_the_worker_is_busy() 
 }
 
 #[tokio::test]
+async fn priority_only_settings_reject_an_empty_ranked_queue_before_saving() {
+    let twitch = watching().await;
+    let mut inventory = Inventory::default();
+    inventory.finish(Ok(Dashboard::from_client(
+        &*twitch.lock().await,
+        Utc::now(),
+    )));
+    let (miner, mut commands, _cancel) = worker();
+    // Fill the queue to verify validation precedes worker reservation and disk I/O.
+    let Miner::Active { session, .. } = &miner else {
+        unreachable!()
+    };
+    assert!(session.refresh());
+    let mut current = Settings::load();
+    current.set_priority_mode(PriorityMode::EndingSoonest);
+    current.set_priority(Vec::new());
+    current.set_exclude(Default::default());
+    let mut draft = current.clone();
+    draft.set_priority_mode(PriorityMode::PriorityOnly);
+    let expected = priorities::validate(&draft, &inventory).unwrap_err();
+    assert_eq!(
+        miner.save_settings(&current, &mut draft, &inventory),
+        Err(expected)
+    );
+    assert_eq!(current.priority_mode(), PriorityMode::EndingSoonest);
+
+    current.set_priority_mode(PriorityMode::PriorityOnly);
+    current.add_to_priority("Example".into());
+    assert_eq!(
+        miner.save_settings(&current, &mut draft, &inventory),
+        Err(expected)
+    );
+    let mut excluded = current.clone();
+    excluded.set_exclude(["Example".to_owned()].into());
+    let expected = priorities::validate(&excluded, &inventory).unwrap_err();
+    assert_eq!(
+        miner.save_settings(&current, &mut excluded, &inventory),
+        Err(expected)
+    );
+    assert!(matches!(commands.try_recv(), Ok(Command::Refresh)));
+    assert!(commands.try_recv().is_err());
+    release(&twitch).await;
+}
+
+#[tokio::test]
 async fn applying_priorities_reselects_the_stream_and_clears_the_previous_title() {
     let twitch = watching().await;
     let changes = twitch.lock().await.subscribe_updates();
@@ -546,7 +591,9 @@ fn changing_only_auto_claim_reaches_the_active_worker() {
     let mut draft = Settings::load();
     let mut current = draft.clone();
     current.set_auto_claim(!draft.auto_claim());
-    miner.save_settings(&current, &mut draft).unwrap();
+    miner
+        .save_settings(&current, &mut draft, &Inventory::default())
+        .unwrap();
     assert!(matches!(
         commands.try_recv(),
         Ok(Command::Apply(settings)) if settings.auto_claim() == draft.auto_claim()
@@ -561,7 +608,9 @@ fn desktop_preferences_do_not_interrupt_mining() {
     current.set_dark_mode(!draft.dark_mode());
     current.set_tray_notifications(!draft.tray_notifications());
     current.set_background_mining(!draft.background_mining());
-    miner.save_settings(&current, &mut draft).unwrap();
+    miner
+        .save_settings(&current, &mut draft, &Inventory::default())
+        .unwrap();
     assert!(commands.try_recv().is_err());
 }
 

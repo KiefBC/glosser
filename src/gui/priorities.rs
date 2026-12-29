@@ -28,6 +28,12 @@ pub fn mode_label(mode: PriorityMode) -> &'static str {
     }
 }
 
+pub fn changed(current: &Settings, draft: &Settings) -> bool {
+    current.priority_mode() != draft.priority_mode()
+        || current.priority() != draft.priority()
+        || current.exclude() != draft.exclude()
+}
+
 pub fn games<'a>(settings: &Settings, inventory: &'a Inventory) -> Vec<&'a str> {
     let mut games: Vec<_> = inventory
         .snapshot()

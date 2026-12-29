@@ -431,19 +431,28 @@ impl Miner {
         }
         let mut draft = settings.clone();
         draft.set_priority_mode(mode);
-        // Don't interrupt a running session with an empty ranked queue.
-        if matches!(self, Self::Active { .. }) && mode == PriorityMode::PriorityOnly {
-            priorities::validate(&draft, inventory)?;
-        }
-        self.save_settings(settings, &mut draft)?;
+        self.save_settings(settings, &mut draft, inventory)?;
         *settings = draft;
         Ok(())
     }
 
-    pub fn save_settings(&self, current: &Settings, draft: &mut Settings) -> Outcome {
-        let reselect = current.priority() != draft.priority()
-            || current.priority_mode() != draft.priority_mode()
-            || current.exclude() != draft.exclude()
+    pub fn requires_rank_validation(&self, current: &Settings, draft: &Settings) -> bool {
+        matches!(self, Self::Active { .. })
+            && draft.priority_mode() == PriorityMode::PriorityOnly
+            && priorities::changed(current, draft)
+    }
+
+    pub fn save_settings(
+        &self,
+        current: &Settings,
+        draft: &mut Settings,
+        inventory: &crate::inventory::Inventory,
+    ) -> Outcome {
+        // Recheck at save time in case the inventory changed while editing.
+        if self.requires_rank_validation(current, draft) {
+            priorities::validate(draft, inventory)?;
+        }
+        let reselect = priorities::changed(current, draft)
             || current.auto_claim() != draft.auto_claim()
             || current.available_drops_check() != draft.available_drops_check()
             || current.enable_badges_emotes() != draft.enable_badges_emotes()
