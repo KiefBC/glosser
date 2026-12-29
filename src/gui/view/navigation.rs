@@ -1,6 +1,6 @@
 use super::*;
 use crate::priorities::Section;
-use gpui::{ease_in_out, Animation, AnimationExt, Rgba};
+use gpui::{ease_in_out, Animation, AnimationExt};
 use std::time::Duration;
 
 fn tab_content(title: &'static str, symbol: IconName, selected: bool) -> impl IntoElement {
@@ -18,12 +18,7 @@ fn tab_content(title: &'static str, symbol: IconName, selected: bool) -> impl In
             .with_animation(
                 "tab-selection",
                 Animation::new(Duration::from_millis(140)).with_easing(ease_in_out),
-                |tab, progress| {
-                    tab.bg(rgb(SESSION).blend(Rgba {
-                        a: progress,
-                        ..rgb(SURFACE)
-                    }))
-                },
+                |tab, progress| tab.bg(selection().opacity(progress)),
             )
             .into_any_element()
     } else {
@@ -124,18 +119,25 @@ impl Glosser {
                 )
             })
             .child(div().flex_1());
-        #[cfg(target_os = "macos")]
-        let bar = bar.when(self.desktop.available() && self.panel.is_none(), |el| {
-            let title = if self.closes_to_tray() {
-                "Hide · Closing also hides the window. ⌘Q to quit"
-            } else {
-                "Hide dashboard"
-            };
-            el.child(
-                tool("hide-dashboard", title, IconName::EyeOff, None)
-                    .on_click(cx.listener(|_, _, _, cx| cx.hide())),
-            )
-        });
+        let bar = bar.when(
+            self.desktop.can_background() && self.panel.is_none(),
+            |el| {
+                let title = if !self.closes_to_background() {
+                    crate::desktop::HIDE_LABEL
+                } else if cfg!(target_os = "macos") {
+                    "Hide · Closing also hides the window. ⌘Q to quit"
+                } else if cfg!(windows) {
+                    "Hide · Closing also hides the window. Ctrl+Q to quit"
+                } else {
+                    "Minimize · Closing also minimizes the window. Ctrl+Q to quit"
+                };
+                el.child(
+                    tool("hide-dashboard", title, IconName::EyeOff, None).on_click(
+                        cx.listener(|_, _, window, cx| crate::desktop::hide_dashboard(window, cx)),
+                    ),
+                )
+            },
+        );
         bar.when(self.panel.is_none(), |el| {
             el.child(
                 tool(
@@ -144,7 +146,7 @@ impl Glosser {
                     IconName::Settings,
                     captions.then_some("Settings"),
                 )
-                .when(self.editor.is_some(), |el| el.bg(rgb(SELECTED)))
+                .when(self.editor.is_some(), |el| el.bg(selection()))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_settings(Section::General, window, cx)
                 })),

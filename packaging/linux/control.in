@@ -1,0 +1,13 @@
+Package: glosser
+Version: @VERSION@
+Architecture: @ARCH@
+Section: utils
+Priority: optional
+Maintainer: Glosser contributors
+Homepage: https://github.com/KiefBC/glosser
+Installed-Size: @SIZE@
+Depends: @SHLIBS@, ca-certificates, libfontconfig1, libvulkan1, libwayland-client0, libwayland-cursor0, libx11-6, xdg-utils
+Recommends: mesa-vulkan-drivers | vulkan-icd, fonts-dejavu-core, notification-daemon
+Description: Track watch time and claim Twitch Drops
+ Glosser finds eligible streams for linked games, tracks progress,
+ switches channels and automatically claims earned rewards.

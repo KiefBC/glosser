@@ -29,14 +29,22 @@ pub type Hashes = HashMap<String, ExpiringHash>;
 /// Image cache for storing and retrieving images
 pub struct ImageCache {
     client: Option<reqwest::Client>,
-    cache_path: PathBuf,
+    cache_path: Option<PathBuf>,
     hashes: Arc<Mutex<Hashes>>,
     altered: std::sync::atomic::AtomicBool,
 }
 
 impl Default for ImageCache {
     fn default() -> Self {
-        Self::open(Self::get_cache_path())
+        match crate::paths::data_dir() {
+            Some(dir) => Self::open(dir.join("cache")),
+            None => Self {
+                client: None,
+                cache_path: None,
+                hashes: Default::default(),
+                altered: false.into(),
+            },
+        }
     }
 }
 
@@ -69,24 +77,16 @@ impl ImageCache {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .ok(),
-            cache_path,
+            cache_path: Some(cache_path),
             hashes: Arc::new(Mutex::new(hashes)),
             altered: altered.into(),
         }
     }
 
-    fn get_cache_path() -> PathBuf {
-        if let Ok(data_dir) = std::env::var("XDG_DATA_HOME") {
-            PathBuf::from(data_dir).join("twitch-miner").join("cache")
-        } else if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("twitch-miner")
-                .join("cache")
-        } else {
-            PathBuf::from("cache")
-        }
+    fn directory(&self) -> io::Result<&Path> {
+        self.cache_path
+            .as_deref()
+            .ok_or_else(|| io::Error::other("No user cache directory"))
     }
 
     fn load_cache_db(path: &Path) -> Hashes {
@@ -113,7 +113,7 @@ impl ImageCache {
         }
     }
 
-    fn is_cache_file(name: &str) -> bool {
+    pub(crate) fn is_cache_file(name: &str) -> bool {
         name.strip_suffix(".png")
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
     }
@@ -146,9 +146,8 @@ impl ImageCache {
             return Ok(());
         }
 
-        let cache_db = self.cache_path.join("cache.json");
-        let hashes = self.hashes.lock();
-        let content = serde_json::to_string_pretty(&*hashes)?;
+        let cache_db = self.directory()?.join("cache.json");
+        let content = serde_json::to_string_pretty(&*self.hashes.lock())?;
         self.write_file(&cache_db, content.as_bytes())?;
 
         *self.altered.get_mut() = false;
@@ -158,7 +157,7 @@ impl ImageCache {
 
     // A skipped symlink must not become a write target when images are fetched again.
     fn write_file(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        if self.cache_path.is_symlink() || path.is_symlink() {
+        if self.directory()?.is_symlink() || path.is_symlink() {
             return Err(io::Error::other(
                 "Cannot write image cache through a symlink",
             ));
@@ -186,7 +185,7 @@ impl ImageCache {
         let existing = self.hashes.lock().get(url).cloned();
         if let Some(entry) = existing {
             if entry.expires > Utc::now() && Self::is_cache_file(&entry.hash) {
-                let path = self.cache_path.join(&entry.hash);
+                let path = self.directory()?.join(&entry.hash);
                 if path
                     .symlink_metadata()
                     .is_ok_and(|m| m.is_file() && (1..=LIMIT as u64).contains(&m.len()))
@@ -225,7 +224,7 @@ impl ImageCache {
             return Ok(None);
         }
         let hash = self.generate_hash(&bytes);
-        let path = self.cache_path.join(&hash);
+        let path = self.directory()?.join(&hash);
         self.write_file(&path, &bytes)?;
         self.hashes.lock().insert(
             url.to_owned(),
@@ -258,7 +257,8 @@ impl ImageCache {
         *self.altered.get_mut() = false;
 
         // Never follow a cache directory symlink or trust paths from the JSON index.
-        match self.cache_path.symlink_metadata() {
+        let directory = self.directory()?;
+        match directory.symlink_metadata() {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
             Err(err) => return Err(err),
             Ok(meta) if !meta.is_dir() => {
@@ -268,7 +268,7 @@ impl ImageCache {
         }
 
         let mut removed = 0;
-        for entry in fs::read_dir(&self.cache_path)? {
+        for entry in fs::read_dir(directory)? {
             let entry = entry?;
             let name = entry.file_name();
             let image = name.to_str().is_some_and(Self::is_cache_file);
@@ -283,9 +283,10 @@ impl ImageCache {
     }
 
     pub fn stats(&self) -> (usize, usize) {
-        let hashes = self.hashes.lock();
-        let url_count = hashes.len();
-        let file_count = fs::read_dir(&self.cache_path)
+        let url_count = self.hashes.lock().len();
+        let file_count = self
+            .directory()
+            .and_then(fs::read_dir)
             .map(|entries| {
                 entries
                     .flatten()

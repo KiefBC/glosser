@@ -122,7 +122,7 @@ impl Glosser {
         )
         .h(px(46.))
         .flex_none()
-        .when(channel.watching, |el| el.bg(rgb(SELECTED)))
+        .when(channel.watching, |el| el.bg(selection()))
         .child(if eligible {
             label("Switch", 13., ACCENT)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -131,9 +131,8 @@ impl Glosser {
                 .text_center()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(SURFACE))
                 .cursor_pointer()
-                .hover(|el| el.bg(rgb(LINE)))
+                .map(secondary_fill)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Miner::Active { session, .. } = &this.miner {
                         if session.switch(id) {

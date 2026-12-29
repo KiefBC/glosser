@@ -1,0 +1,49 @@
+#!/bin/sh
+# Run inside a fresh dbus-run-session and xvfb-run so no real account is used.
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export HOME="$work" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work"
+unset TWITCH_AUTH_TOKEN WAYLAND_DISPLAY ZED_HEADLESS
+
+# Exercise the upgrade without signing in or contacting Twitch.
+data="$XDG_DATA_HOME/twitch-miner"
+mkdir -p "$data"
+printf '%s' '{"www.twitch.tv":[{"name":"unique_id","value":"packaging-fixture","domain":"www.twitch.tv","path":"/","secure":true,"http_only":true}]}' >"$data/cookies"
+
+# The desktop launcher, installed binary and tarball must all refer to the same app.
+tar -xzf "$1" -C "$work"
+binary=$(command -v glosser)
+cmp "$work"/Glosser-*/bin/glosser "$binary"
+desktop-file-validate /usr/share/applications/app.glosser.desktop.desktop
+test -s /usr/share/icons/hicolor/scalable/apps/app.glosser.desktop.svg
+cd "$work"
+"$binary" &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; rm -rf "$work"' EXIT
+window=$(timeout 30 xdotool search --sync --onlyvisible --name '^Glosser$')
+test ! -e "$data/cookies"
+test -s "$data/session.enc"
+test "$(stat -c %a "$data/session.enc")" = 600
+test "$(stat -c %a "$XDG_STATE_HOME/glosser/session.key")" = 600
+if grep -aq 'packaging-fixture' "$data/session.enc"; then
+    echo "The packaged app saved a plaintext session" >&2
+    exit 1
+fi
+xprop -id "$window" WM_CLASS | grep -F '"app.glosser.desktop"'
+xdotool windowfocus --sync "$window"
+# A mapped Vulkan window can still be blank on an incompatible driver.
+for _ in $(seq 1 60); do
+    import -window "$window" "$work/window.png"
+    colors=$(identify -format '%k' "$work/window.png")
+    if [ "$colors" -gt 16 ]; then break; fi
+    sleep 0.25
+done
+if [ "$colors" -le 16 ]; then
+    echo "Glosser did not render the sign-in dashboard" >&2
+    exit 1
+fi
+xdotool key --clearmodifiers ctrl+q
+timeout 15 tail --pid="$app" -f /dev/null
+wait "$app"
+trap 'rm -rf "$work"' EXIT

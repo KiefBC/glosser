@@ -1,15 +1,90 @@
+#[cfg(target_os = "linux")]
+mod linux;
+mod notifications;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::prepare_display;
+
 use crate::{
     mining::{Miner, NowMining},
     priorities, Glosser, Source, APP_NAME,
 };
 use gpui::{App, AppContext, Context, Image, ImageFormat, Window};
-use std::{process::Command, sync::Arc};
+use notifications::Alert;
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder,
 };
 use twitch_miner::core::twitch::ClaimedReward;
+
+pub fn report_startup_error(message: &str) {
+    eprintln!("{message}");
+    // A Windows GUI executable launched from Explorer has no console.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+        let message: Vec<_> = message.encode_utf16().chain([0]).collect();
+        let title: Vec<_> = APP_NAME.encode_utf16().chain([0]).collect();
+        // Both UTF-16 strings are NUL-terminated and live for the synchronous call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            )
+        };
+    }
+}
+
+pub const HIDE_LABEL: &str = if cfg!(target_os = "linux") {
+    "Minimize dashboard"
+} else {
+    "Hide dashboard"
+};
+
+pub const BACKGROUND_HELP: &str = if cfg!(target_os = "macos") {
+    "Reopen Glosser from the menu bar. Quit always stops mining."
+} else if cfg!(windows) {
+    "Reopen Glosser from the system tray. Quit always stops mining."
+} else {
+    "Minimize while mining. Restore Glosser from the taskbar or window switcher."
+};
+
+#[cfg(target_os = "macos")]
+pub fn hide_dashboard(_window: &Window, cx: &App) {
+    cx.hide();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hide_dashboard(window: &Window, _cx: &App) {
+    #[cfg(windows)]
+    if set_visible(window, false) {
+        return;
+    }
+    // A Wayland compositor may refuse an activation request. Keep the window
+    // in the switcher, including on desktops without a StatusNotifier host.
+    window.minimize_window();
+}
+
+#[cfg(windows)]
+fn set_visible(window: &Window, visible: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE, SW_SHOW};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return false;
+    };
+    let command = if visible { SW_SHOW } else { SW_HIDE };
+    // The borrowed handle belongs to this live GPUI window. Post the operation
+    // so WM_CLOSE can finish before Windows dispatches the visibility change.
+    unsafe { ShowWindowAsync(win32.hwnd.get() as _, command) != 0 }
+}
 
 fn keep_running(mining: bool, available: bool, enabled: bool) -> bool {
     mining && available && enabled
@@ -53,29 +128,30 @@ fn alert(claim: &ClaimedReward, enabled: bool) -> Option<(String, String)> {
     })
 }
 
-const DISPLAY: &str = r#"on run argv
-    display notification (item 3 of argv) with title (item 1 of argv) subtitle (item 2 of argv)
-end run"#;
-
-fn notification_command(title: &str, subtitle: &str, body: &str) -> Command {
-    let mut command = Command::new("/usr/bin/osascript");
-    command.args(["-e", DISPLAY, "--", title, subtitle, body]);
-    command
-}
-
-fn menu_icon(svg: &[u8], cx: &App) -> anyhow::Result<Icon> {
+fn menu_icon(active: bool, cx: &App) -> anyhow::Result<Icon> {
     const HEIGHT_POINTS: f64 = 18.0;
 
+    let svg = if active {
+        crate::assets::LOGO_BYTES
+    } else {
+        include_bytes!("../../assets/logos/stream-idle.svg")
+    };
     let image =
         Image::from_bytes(ImageFormat::Svg, svg.to_vec()).to_image_data(cx.svg_renderer())?;
     let mut pixels = image
         .as_bytes(0)
         .ok_or_else(|| anyhow::anyhow!("Missing menu icon frame"))?
         .to_vec();
-    // macOS tints template images from the alpha channel for the current menu bar.
-    let (rgba, _) = pixels.as_chunks_mut::<4>();
-    for pixel in rgba {
-        pixel[..3].fill(0);
+    // macOS tints the alpha mask. Use solid colors at small tray sizes elsewhere.
+    let color = if cfg!(target_os = "macos") {
+        [0; 3]
+    } else if active {
+        [0x45, 0x77, 0xd2]
+    } else {
+        [0xb0, 0xb2, 0xbf]
+    };
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel[..3].copy_from_slice(&color);
     }
     let size = image.size(0);
     let height = u32::from(size.height);
@@ -87,14 +163,59 @@ fn menu_icon(svg: &[u8], cx: &App) -> anyhow::Result<Icon> {
     )?)
 }
 
+#[derive(PartialEq)]
+struct MenuState {
+    title: String,
+    detail: String,
+    active: bool,
+    can_toggle: bool,
+}
+
+impl MenuState {
+    fn new(miner: &Miner, can_start: bool) -> Self {
+        let (title, detail) = match miner {
+            Miner::Active {
+                current: Some(now), ..
+            } => progress_text(now),
+            Miner::Active { status, .. } => (APP_NAME.into(), line(status, 80)),
+            Miner::Stopped => (APP_NAME.into(), "Not mining".into()),
+            Miner::Stopping => (APP_NAME.into(), "Stopping mining…".into()),
+            Miner::Failed(message) => ("Mining stopped".into(), (*message).into()),
+        };
+        let active = matches!(miner, Miner::Active { .. });
+        Self {
+            title,
+            detail,
+            active,
+            can_toggle: active || can_start,
+        }
+    }
+
+    fn tooltip(&self) -> String {
+        let mut tip = format!("{}\n{}", self.title, self.detail);
+        // NOTIFYICONDATAW includes space for a terminating NUL in its 128 UTF-16 units.
+        if cfg!(windows) {
+            let mut units = 0;
+            if let Some((end, _)) = tip.char_indices().find(|(_, c)| {
+                units += c.len_utf16();
+                units > 127
+            }) {
+                tip.truncate(end);
+            }
+        }
+        tip
+    }
+}
+
 struct Tray {
     icon: TrayIcon,
     idle_icon: Icon,
     active_icon: Icon,
+    icon_active: bool,
     status: MenuItem,
     detail: MenuItem,
     toggle: MenuItem,
-    active: bool,
+    last: Option<MenuState>,
 }
 
 impl Tray {
@@ -108,19 +229,44 @@ impl Tray {
             &detail,
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("show", "Show dashboard", true, None),
-            &MenuItem::with_id("hide", "Hide dashboard", true, None),
+            &MenuItem::with_id("hide", HIDE_LABEL, true, None),
             &toggle,
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("quit", "Quit Glosser", true, None),
         ])?;
-        let idle_icon = menu_icon(include_bytes!("../../assets/logos/stream-idle.svg"), cx)?;
-        let active_icon = menu_icon(crate::assets::LOGO_BYTES, cx)?;
-        let icon = TrayIconBuilder::new()
-            .with_icon_templated(idle_icon.clone())
+        let idle_icon = menu_icon(false, cx)?;
+        let active_icon = menu_icon(true, cx)?;
+        let builder = TrayIconBuilder::new().with_id(crate::APP_ID);
+        #[cfg(target_os = "linux")]
+        let builder = builder.with_title(APP_NAME);
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(idle_icon.clone());
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(idle_icon.clone());
+        #[cfg(windows)]
+        let builder = builder.with_menu_on_left_click(false);
+        let icon = builder
             .with_tooltip(APP_NAME)
             .with_menu(Box::new(menu))
             .build()?;
         let (tx, mut rx) = mpsc::unbounded_channel();
+        #[cfg(not(target_os = "macos"))]
+        {
+            use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+            let show = tx.clone();
+            TrayIconEvent::set_event_handler(Some(move |event| {
+                if matches!(
+                    event,
+                    TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    }
+                ) {
+                    let _ = show.send(String::from("show"));
+                }
+            }));
+        }
         MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let _ = tx.send(event.id.0);
         })));
@@ -139,43 +285,44 @@ impl Tray {
             icon,
             idle_icon,
             active_icon,
+            icon_active: false,
             status,
             detail,
             toggle,
-            active: false,
+            last: None,
         })
     }
 
     fn update(&mut self, miner: &Miner, can_start: bool) {
-        let (title, detail) = match miner {
-            Miner::Active {
-                current: Some(now), ..
-            } => progress_text(now),
-            Miner::Active { status, .. } => (APP_NAME.into(), status.clone()),
-            Miner::Stopped => (APP_NAME.into(), "Not mining".into()),
-            Miner::Stopping => (APP_NAME.into(), "Stopping mining…".into()),
-            Miner::Failed(message) => ("Mining stopped".into(), (*message).into()),
-        };
-        let active = matches!(miner, Miner::Active { .. });
-        if self.active != active {
-            let next = if active {
+        let state = MenuState::new(miner, can_start);
+        if self.icon_active != state.active {
+            let next = if state.active {
                 &self.active_icon
             } else {
                 &self.idle_icon
             };
-            if self.icon.set_icon_templated(Some(next.clone())).is_ok() {
-                self.active = active;
+            #[cfg(target_os = "macos")]
+            let result = self.icon.set_icon_templated(Some(next.clone()));
+            #[cfg(not(target_os = "macos"))]
+            let result = self.icon.set_icon(Some(next.clone()));
+            if result.is_ok() {
+                self.icon_active = state.active;
             }
         }
-        self.status.set_text(&title);
-        self.detail.set_text(&detail);
-        self.toggle.set_enabled(active || can_start);
-        self.toggle.set_text(if active {
+        if self.last.as_ref() == Some(&state) {
+            return;
+        }
+        // Muda treats a single ampersand as a menu accelerator.
+        self.status.set_text(state.title.replace('&', "&&"));
+        self.detail.set_text(state.detail.replace('&', "&&"));
+        self.toggle.set_enabled(state.can_toggle);
+        self.toggle.set_text(if state.active {
             "Stop mining"
         } else {
             "Start mining"
         });
-        let _ = self.icon.set_tooltip(Some(format!("{title}\n{detail}")));
+        let _ = self.icon.set_tooltip(Some(state.tooltip()));
+        self.last = Some(state);
     }
 }
 
@@ -196,33 +343,35 @@ pub enum AlertStatus {
 impl AlertStatus {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Ready => "Allow notifications from Script Editor in macOS settings.",
+            Self::Ready if cfg!(target_os = "macos") => {
+                "Allow notifications from Script Editor in macOS settings."
+            }
+            Self::Ready => "Check that desktop notifications are enabled.",
             Self::Sending => "Sending notification…",
-            Self::Submitted => "Sent to macOS. If missing, check Script Editor notifications.",
-            Self::Failed => "Notification failed. Check macOS notification settings.",
+            Self::Submitted if cfg!(target_os = "macos") => {
+                "Sent to macOS. If missing, check Script Editor notifications."
+            }
+            Self::Submitted => "Sent. If missing, check your system notification settings.",
+            Self::Failed => "Notification failed. Check your system notification settings.",
         }
     }
 }
 
 pub struct Desktop {
     tray: Option<Tray>,
-    alerts: mpsc::Sender<Command>,
+    alerts: mpsc::Sender<Alert>,
     pub alert_status: AlertStatus,
 }
 
 impl Desktop {
     pub fn new(window: &Window, cx: &mut Context<Glosser>) -> Self {
         let tray = Tray::create(window, cx)
-            .map_err(|err| eprintln!("Menu bar unavailable: {err}"))
+            .map_err(|err| eprintln!("Tray unavailable: {err}"))
             .ok();
-        let (alerts, mut queue) = mpsc::channel::<Command>(16);
+        let (alerts, mut queue) = mpsc::channel::<Alert>(16);
         cx.spawn(async move |this, cx| {
-            while let Some(mut command) = queue.recv().await {
-                let success = cx
-                    .background_spawn(async move {
-                        command.output().is_ok_and(|result| result.status.success())
-                    })
-                    .await;
+            while let Some(alert) = queue.recv().await {
+                let success = cx.background_spawn(async move { alert.show() }).await;
                 if this
                     .update(cx, |this, cx| {
                         this.desktop.alert_status = if success {
@@ -247,29 +396,30 @@ impl Desktop {
         }
     }
 
-    pub fn available(&self) -> bool {
-        self.tray.is_some()
+    pub fn can_background(&self) -> bool {
+        cfg!(target_os = "linux") || self.tray.is_some()
     }
 
     pub fn claimed(&mut self, claim: &ClaimedReward, enabled: bool) {
         if let Some((game, reward)) = alert(claim, enabled) {
-            self.send("Glosser · Drop claimed", &game, &reward);
+            self.send("Glosser · Drop claimed", game, reward);
         }
     }
 
     pub fn test_alert(&mut self) {
         self.send(
             APP_NAME,
-            "Test notification",
-            "You’ll see a notification here when Twitch confirms a drop.",
+            "Test notification".into(),
+            "You’ll see a notification here when Twitch confirms a drop.".into(),
         );
     }
 
-    fn send(&mut self, title: &str, subtitle: &str, body: &str) {
-        self.alert_status = match self
-            .alerts
-            .try_send(notification_command(title, subtitle, body))
-        {
+    fn send(&mut self, title: &'static str, subtitle: String, body: String) {
+        self.alert_status = match self.alerts.try_send(Alert {
+            title,
+            subtitle,
+            body,
+        }) {
             Ok(()) => AlertStatus::Sending,
             Err(_) => AlertStatus::Failed,
         };
@@ -286,16 +436,16 @@ impl Glosser {
     }
 
     pub fn sync_tray(&mut self) {
-        let can_start = self.can_start_from_tray();
+        let can_start = self.desktop.tray.is_some() && self.can_start_from_tray();
         if let Some(tray) = &mut self.desktop.tray {
             tray.update(&self.miner, can_start);
         }
     }
 
-    pub fn closes_to_tray(&self) -> bool {
+    pub fn closes_to_background(&self) -> bool {
         keep_running(
             matches!(self.miner, Miner::Active { .. }),
-            self.desktop.available(),
+            self.desktop.can_background(),
             self.settings.background_mining(),
         )
     }
@@ -306,10 +456,12 @@ impl Glosser {
         }
         match action {
             "show" => {
+                #[cfg(windows)]
+                set_visible(window, true);
                 cx.activate(true);
                 window.activate_window();
             }
-            "hide" => cx.hide(),
+            "hide" => hide_dashboard(window, cx),
             "mining"
                 if matches!(self.miner, Miner::Active { .. }) || self.can_start_from_tray() =>
             {

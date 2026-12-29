@@ -6,15 +6,33 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Added
 
+- Glosser now runs on Linux (X11 and Wayland) and Windows with native tray controls, background mining and desktop notifications. Linux can also minimize to the taskbar without a tray.
+- Desktop packages for Linux, NixOS and Windows, plus a release workflow that checks the app on Linux, Windows and both Mac architectures and stages a draft with checksums.
+- **Copy link** on the sign-in screen lets you open Twitch manually when the default browser is unavailable, including under WSL.
 - The **History** tab lists claimed drops for the signed-in account, newest first. Search by game or reward name. Rewards shared across campaigns appear once.
 - Turn off **Auto-claim drops** to claim rewards manually in your Twitch inventory. Automatic claiming stays on by default.
 - Use **Clear image cache** in Settings to remove downloaded campaign covers and reward images. Glosser reloads them as needed.
 
 ### Changed
 
+- Glosser’s logo, app icon, primary buttons, selections and progress bars now use the Blue Crossing palette, with gradients from ice blue to cobalt and navy.
+- Windows keeps settings, claim history, cached artwork and the encrypted login in `GlosserData` beside the portable EXE. First launch imports data saved by earlier Windows builds.
+- The Linux dashboard and CLI share data regardless of the launch directory. On Windows they share data when installed in the same folder.
 - The desktop app is now **Glosser**. The Cargo package and desktop executable are named `glosser`, and the macOS build produces `Glosser.app` and `Glosser.zip`. Existing sign-ins and preferences carry over.
 - The live monitor keeps the active channel, current drop and watch time visible while you browse other campaigns.
 - Deadline warnings now account for each drop's deadline and the watch time needed to complete prerequisite drops.
+- Desktop CI runs tests and Clippy alongside packaging on Linux, Windows and both Mac architectures. Draft releases still require every check to pass.
+
+### Fixed
+
+- Fixed a Windows issue where Twitch sign-in succeeded but the dashboard showed **Inventory unavailable**.
+- Glosser starts under WSLg via X11 when the available Wayland protocol is too old.
+- Progress animations keep the exact starting value when the target changes, including on Windows.
+
+### Security
+
+- Glosser encrypts saved Twitch sessions on macOS, Linux and Windows with a separate key in your user profile. Upgrades verify the encrypted copy before removing the old default login. Opening a copied folder on a different computer requires a fresh sign-in.
+- The CLI now verifies a new Twitch token before saving it. Closing an idle instance preserves sign-out in another instance.
 
 ## 0.1.0 release candidate - 2026-12-17
 

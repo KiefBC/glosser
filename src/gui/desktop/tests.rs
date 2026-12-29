@@ -2,7 +2,7 @@ use super::*;
 use crate::model::Reward;
 
 #[test]
-fn window_close_only_hides_an_active_session_with_a_working_tray() {
+fn window_close_only_backgrounds_mining_when_the_user_can_restore_it() {
     assert!(keep_running(true, true, true));
     assert!(!keep_running(false, true, true));
     assert!(!keep_running(true, false, true));
@@ -62,20 +62,30 @@ fn old_saved_settings_keep_notification_choice_and_can_enable_background_mode() 
 }
 
 #[test]
-fn twitch_text_is_passed_as_data_even_when_it_looks_like_code() {
-    let hostile = "-e display dialog \"test\"";
-    let command = notification_command("Glosser", hostile, "quoted & 'reward'");
-    let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
-    assert_eq!(
-        args,
-        ["-e", DISPLAY, "--", "Glosser", hostile, "quoted & 'reward'"]
-    );
-    assert!(!DISPLAY.contains(hostile));
-}
-
-#[test]
 fn menu_labels_are_bounded_on_character_boundaries() {
     assert_eq!(line("a😄bc", 2), "a😄…");
     assert_eq!(line("ok", 2), "ok");
     assert_eq!(line("a\0b", 3), "a b");
+}
+
+#[test]
+fn tray_actions_follow_the_session_state_and_start_requirements() {
+    let signed_out = MenuState::new(&Miner::Stopped, false);
+    assert_eq!(signed_out.tooltip(), "Glosser\nNot mining");
+    assert!(!signed_out.can_toggle);
+    assert!(MenuState::new(&Miner::Stopped, true).can_toggle);
+    let stopping = MenuState::new(&Miner::Stopping, false);
+    assert!(!stopping.active);
+    assert!(!stopping.can_toggle);
+    assert_eq!(stopping.detail, "Stopping mining…");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_tray_tooltips_fit_without_splitting_a_surrogate_pair() {
+    let mut state = MenuState::new(&Miner::Stopped, false);
+    state.title = "🎁".repeat(64);
+    assert_eq!(state.tooltip(), "🎁".repeat(63));
+    state.title = "a".repeat(127);
+    assert_eq!(state.tooltip(), state.title);
 }

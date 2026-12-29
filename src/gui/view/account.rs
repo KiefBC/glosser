@@ -7,15 +7,14 @@ fn button(
     cx: &Context<Glosser>,
     click: fn(&mut Glosser, &mut Window, &mut Context<Glosser>),
 ) -> impl IntoElement {
-    label(title, 13., if primary { INK } else { TEXT })
+    label(title, 13., if primary { ACTION_INK } else { TEXT })
         .id(title)
         .font_weight(FontWeight::SEMIBOLD)
         .rounded_md()
         .px_4()
         .py_2()
         .cursor_pointer()
-        .bg(rgb(if primary { ACCENT } else { SURFACE }))
-        .hover(move |el| el.bg(rgb(if primary { HOVER } else { LINE })))
+        .when_else(primary, primary_fill, secondary_fill)
         .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
 }
 
@@ -45,15 +44,17 @@ impl Glosser {
                 .child(row().mt_2().gap_3()
                     .child(button("Sign in with Twitch", true, cx, Self::account_action))
                     .child(label("or press Enter", 12., MUTED))),
-            Some(Panel::Login { input, error, .. }) => content
+            Some(Panel::Login { input, error, copied, .. }) => content
                 .child(display("Finish signing in", 22.))
                 .child(label("After signing in, copy the entire URL from your browser’s address bar when Twitch returns you to its home page. Paste it below within five minutes.", 14., TEXT))
                 .child(label("The URL contains your access token. Paste it only here and clear your clipboard afterward.", 13., GOLD)
                     .p_3().bg(rgb(WARNING_BG)).rounded(px(5.)))
                 .child(Input::new(input).bg(rgb(INK)))
                 .when_some(*error, |el,msg| el.child(label(msg, 13., GOLD)))
+                .when(*copied && error.is_none(), |el| el.child(label("Sign-in link copied. Open it in your browser.", 13., MINT)))
                 .child(row().gap_2()
                     .child(button("Open Twitch again", false, cx, Self::manual_login))
+                    .child(button("Copy link", false, cx, Self::copy_login_link))
                     .child(div().flex_1())
                     .child(cancel())
                     .child(button("Continue", true, cx, |this,_,cx| this.submit_login(cx)))),

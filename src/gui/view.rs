@@ -21,8 +21,9 @@ use crate::{
     Glosser,
 };
 use gpui::{
-    canvas, div, img, point, prelude::*, px, relative, rgb, Context, Div, FontWeight, ObjectFit,
-    PathBuilder, SharedString, StyledImage, Window,
+    canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb,
+    rgba, Background, Context, Div, FontWeight, ObjectFit, PathBuilder, Rgba, SharedString,
+    StyledImage, Window,
 };
 use gpui_component::{
     input::Input, scroll::ScrollableElement, spinner::Spinner, tooltip::Tooltip, Icon, IconName,
@@ -37,9 +38,10 @@ const LINE: u32 = 0x33353f;
 const TRACK: u32 = 0x494b58;
 const TEXT: u32 = 0xf2f2f5;
 const MUTED: u32 = 0xb0b2bf;
-const ACCENT: u32 = 0xc7b4ff;
-const HOVER: u32 = 0xdbcfff;
-const SELECTED: u32 = 0x322e43;
+const ACCENT: u32 = 0x93bfff;
+const ACTION_INK: u32 = 0x0a0b0f;
+const ACTION: [u32; 2] = [0xd7ecf4, 0x4577d2];
+const HIGHLIGHT: [u32; 2] = [0xeffaff, 0x6da4f4];
 const RED: u32 = 0xff9e9e;
 const MINT: u32 = 0x79dfb8;
 const GOLD: u32 = 0xf3c27f;
@@ -48,6 +50,33 @@ const ERROR_BG: u32 = 0x37252a;
 const GUTTER: f32 = 20.;
 const HEADER_HEIGHT: f32 = 48.;
 const HEALTH_HEIGHT: f32 = 36.;
+
+fn gradient([start, end]: [Rgba; 2]) -> Background {
+    linear_gradient(
+        115.,
+        linear_color_stop(start, 0.),
+        linear_color_stop(end, 1.),
+    )
+}
+
+fn selection_colors() -> [Rgba; 2] {
+    // Soften the deeper Blue Crossing stops so muted row text stays legible.
+    [rgba(0x1a42ac99), rgba(0x1334954d)].map(|tint| rgb(SESSION).blend(tint))
+}
+
+fn selection() -> Background {
+    gradient(selection_colors())
+}
+
+fn primary_fill(button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    button
+        .bg(gradient(ACTION.map(rgb)))
+        .hover(|el| el.bg(gradient(HIGHLIGHT.map(rgb))))
+}
+
+fn secondary_fill(button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    button.bg(rgb(SURFACE)).hover(|el| el.bg(rgb(LINE)))
+}
 
 fn current(miner: &Miner) -> Option<&NowMining> {
     match miner {
@@ -103,6 +132,8 @@ fn mono(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     label(text, size, color)
         .font_family(if cfg!(target_os = "macos") {
             "Menlo"
+        } else if cfg!(windows) {
+            "Consolas"
         } else {
             "monospace"
         })
@@ -151,29 +182,28 @@ fn reward_state(drop: &Reward) -> String {
     }
 }
 
-fn reward_color(drop: &Reward) -> u32 {
+fn completed_reward_color(drop: &Reward) -> Option<u32> {
     if drop.claimed {
-        MINT
+        Some(MINT)
     } else if drop.claimable {
-        GOLD
+        Some(GOLD)
     } else {
-        ACCENT
+        None
     }
 }
 
 fn meter(drop: &Reward) -> Div {
+    let fill = match completed_reward_color(drop) {
+        Some(color) => rgb(color).into(),
+        None => gradient(HIGHLIGHT.map(rgb)),
+    };
     div()
         .flex_1()
         .h(px(4.))
         .bg(rgb(TRACK))
         .rounded(px(2.))
         .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(relative(progress(drop)))
-                .bg(rgb(reward_color(drop))),
-        )
+        .child(div().h_full().w(relative(progress(drop))).bg(fill))
 }
 
 fn thumbnail(path: &std::path::Path, width: f32, height: f32) -> Div {
@@ -285,7 +315,23 @@ impl Glosser {
 impl Render for Glosser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let layout = campaigns::Layout::new(viewport.width.into(), viewport.height.into());
+        let padding = gpui_component::window_paddings(window);
+        let client_title = cfg!(target_os = "linux")
+            && matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            )
+            && !window.is_fullscreen();
+        let width = viewport.width - padding.left - padding.right;
+        let height = viewport.height
+            - padding.top
+            - padding.bottom
+            - if client_title {
+                gpui_component::TITLE_BAR_HEIGHT
+            } else {
+                px(0.)
+            };
+        let layout = campaigns::Layout::new(width.into(), height.into());
         let signed_in = self.panel.is_none() && self.source != crate::Source::SignedOut;
         let library = signed_in && self.editor.is_none() && self.monitor.page == Page::Campaigns;
         let visible: Vec<_> = if library {
@@ -335,7 +381,17 @@ impl Render for Glosser {
             .text_size(px(13.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.navigation(signed_in, viewport.width.into(), cx))
+            .when(client_title, |el| {
+                el.child(
+                    gpui_component::TitleBar::new()
+                        .bg(rgb(INK))
+                        .child(label(crate::APP_NAME, 13., MUTED))
+                        .on_close_window(
+                            cx.listener(|this, _, window, cx| this.close_dashboard(window, cx)),
+                        ),
+                )
+            })
+            .child(self.navigation(signed_in, width.into(), cx))
             .when(signed_in, |el| {
                 el.child(self.session(live, fraction, layout, cx))
                     .child(self.health(cx))
@@ -366,22 +422,52 @@ impl Render for Glosser {
 #[cfg(test)]
 mod palette_tests {
     use super::*;
+
+    fn luminance(c: Rgba) -> f32 {
+        let linear = |x: f32| {
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
+    }
+
+    fn contrast(light: Rgba, dark: Rgba) -> f32 {
+        (luminance(light) + 0.05) / (luminance(dark) + 0.05)
+    }
+
     #[test]
     fn text_stands_out_on_each_surface() {
-        let luminance = |color| {
-            let c = rgb(color);
-            let linear = |x: f32| {
-                if x <= 0.04045 {
-                    x / 12.92
-                } else {
-                    ((x + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
-        };
-        for background in [INK, PANEL, SESSION, SURFACE, SELECTED] {
+        let surfaces = [INK, PANEL, SESSION, SURFACE, LINE].map(rgb);
+        for background in surfaces.into_iter().chain(selection_colors()) {
             for foreground in [TEXT, MUTED, ACCENT, GOLD, MINT, RED] {
-                assert!((luminance(foreground) + 0.05) / (luminance(background) + 0.05) >= 4.5);
+                assert!(
+                    contrast(rgb(foreground), background) >= 4.5,
+                    "#{foreground:06x} on {background:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn action_labels_and_progress_stand_out_across_the_gradients() {
+        for (stops, dark, minimum) in [
+            (ACTION, ACTION_INK, 4.5),
+            (HIGHLIGHT, ACTION_INK, 4.5),
+            (HIGHLIGHT, TRACK, 3.0),
+        ] {
+            let [start, end] = stops.map(rgb);
+            for step in 0..=100 {
+                let fill = start.blend(Rgba {
+                    a: step as f32 / 100.,
+                    ..end
+                });
+                assert!(
+                    contrast(fill, rgb(dark)) >= minimum,
+                    "{fill:?} vs #{dark:06x} at {step}%"
+                );
             }
         }
     }

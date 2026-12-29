@@ -147,13 +147,13 @@ impl AuthState {
         info!("No valid token found, starting browser login...");
         let token = self.browser_login(twitch).await?;
         
-        // The session was created before the login cookie was added, so its
-        // cookie jar is stale; rebuild it so the new token is available.
-        twitch.rebuild_session().await?;
-
         // Validate the token
         match self.validate_token(twitch, &token).await? {
             Some(user_id) => {
+                // Do not replace a previous login until Twitch accepts the new one.
+                crate::core::cookies::CookieStorage::new(twitch.cookies_path.clone())
+                    .replace_login(Some((&token, user_id)))?;
+                twitch.rebuild_session().await?;
                 info!("Browser login successful, user_id: {}", user_id);
                 self.access_token = Some(token.clone());
                 self.user_id = Some(user_id);
@@ -197,27 +197,6 @@ impl AuthState {
         )
         .await
         .context("Timed out waiting for browser login (5 minutes)")??;
-
-        // Save to cookie file
-        let cookie_storage = crate::core::cookies::CookieStorage::new(twitch.cookies_path.clone());
-        if let Err(e) = cookie_storage.save_cookie("auth-token", &token, "www.twitch.tv") {
-            warn!("Failed to save auth-token to cookie file: {}", e);
-        } else {
-            info!("Saved auth-token to cookie file");
-        }
-
-        // Also save to tracking store for in-memory use
-        let auth_cookie = crate::core::cookies::PersistedCookie {
-            name: "auth-token".to_string(),
-            value: token.clone(),
-            domain: "www.twitch.tv".to_string(),
-            path: "/".to_string(),
-            expires: None,
-            secure: true,
-            http_only: false,
-        };
-        twitch.cookie_store.add_cookie(auth_cookie);
-        info!("Added auth-token to cookie tracking store");
 
         Ok(token)
     }
@@ -741,9 +720,7 @@ impl TwitchClient {
         Ok(self.session.as_ref().unwrap())
     }
 
-    /// Rebuild the session so cookies added to the tracking store after the
-    /// session was created (e.g. the auth-token from a browser login) get
-    /// loaded into the cookie jar.
+    /// Reload the verified login and rebuild the HTTP cookie jar.
     pub async fn rebuild_session(&mut self) -> Result<()> {
         self.session = None;
         self.get_session().await?;
@@ -1043,9 +1020,9 @@ impl GqlTransport {
 
 impl TwitchClient {
     pub fn load_claim_history(&mut self, user_id: i64) {
-        let path = crate::settings::Settings::get_settings_path()
-            .with_file_name(format!("claims-{user_id}.json"));
-        self.history = history::History::open(path);
+        self.history = crate::paths::history_path(user_id)
+            .map(history::History::open)
+            .unwrap_or_default();
     }
 
     pub fn claim_history(&self) -> Arc<[Claim]> {

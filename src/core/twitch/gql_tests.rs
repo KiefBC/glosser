@@ -20,6 +20,36 @@ fn op(key: &str) -> GQLOperation {
     GQLOperation::from_persisted(&gql_queries()[key])
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_inventory_offers_http2_and_http1_fallback() {
+    use tokio::net::TcpListener;
+    use tokio_rustls::LazyConfigAcceptor;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut twitch = TwitchClient::new("unused".into(), Settings::load());
+    twitch.gql_endpoint = format!("https://{}/gql", listener.local_addr().unwrap());
+    twitch.session = Some(Client::builder().no_proxy().build().unwrap());
+
+    // Read the TLS offer locally, before a certificate or any HTTP data is exchanged.
+    let handshake = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let start = LazyConfigAcceptor::new(Default::default(), socket)
+            .await
+            .unwrap();
+        let hello = start.client_hello();
+        let mut protocols = hello
+            .alpn()
+            .expect("inventory requests must negotiate HTTP");
+        assert_eq!(protocols.next(), Some(b"h2".as_slice()));
+        assert!(protocols.any(|protocol| protocol == b"http/1.1"));
+    };
+    tokio::select! {
+        result = timeout(Duration::from_secs(5), handshake) => result.unwrap(),
+        _ = twitch.gql_request(vec![op("Inventory")]) => panic!("missing TLS handshake"),
+    }
+}
+
 fn service_error() -> Value {
     json!({"data":null,"errors":[{"message":"service error"}]})
 }

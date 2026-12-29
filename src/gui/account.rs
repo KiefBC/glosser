@@ -1,4 +1,6 @@
-use crate::{Glosser, Inventory, Miner, APP_NAME};
+#[cfg(any(target_os = "macos", test))]
+use crate::APP_NAME;
+use crate::{Glosser, Inventory, Miner};
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::{InputEvent, InputState};
 use std::{
@@ -7,7 +9,7 @@ use std::{
 };
 use twitch_miner::{
     constants::client_type,
-    core::cookies::{CookieStorage, PersistedCookie},
+    core::cookies::CookieStorage,
     settings::Settings,
     utils::{create_nonce, CHARS_HEX_LOWER},
 };
@@ -20,6 +22,7 @@ const LOGIN_LIMIT: Duration = Duration::from_secs(300);
 const INVALID: &str = "Paste the complete return URL from this Twitch sign-in.";
 const VERIFY: &str = "Twitch could not verify this sign-in. Please try again.";
 
+#[cfg(any(target_os = "macos", test))]
 fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
     let bundled = executable
         .parent()
@@ -28,18 +31,22 @@ fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
         .and_then(Path::extension)
         .is_some_and(|ext| ext == "app");
     if !bundled {
-        return Ok("./cookies".into());
+        return Ok("./session.enc".into());
     }
     let home = home
         .filter(|path| path.is_absolute())
         .ok_or("Could not locate your home directory.")?;
     let support = home.join("Library/Application Support");
     let directory = support.join(APP_NAME);
-    let current = directory.join("cookies");
+    let current = directory.join("session.enc");
+    let legacy = directory.join("cookies");
     // A signed-out session is authoritative too. Never restore an older login over it.
     if current
         .try_exists()
-        .map_err(|_| "Could not check the saved session.")?
+        .map_err(|_| "Could not check the encrypted session.")?
+        || legacy
+            .try_exists()
+            .map_err(|_| "Could not check the saved session.")?
     {
         return Ok(current);
     }
@@ -48,15 +55,26 @@ fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
     let previous = support.join(format!("Twitch {APP_NAME}")).join("cookies");
     if previous.is_file() {
         std::fs::create_dir_all(&directory)
-            .and_then(|_| std::fs::rename(previous, &current))
+            .and_then(|_| std::fs::rename(previous, &legacy))
             .map_err(|_| "Could not move the saved session to Glosser.")?;
     }
     Ok(current)
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn cookies_path() -> Result<PathBuf> {
+    twitch_miner::paths::default_cookies_path().ok_or("Could not locate your user data directory.")
+}
+
+#[cfg(target_os = "macos")]
 pub fn cookies_path() -> Result<PathBuf> {
     let executable = std::env::current_exe().map_err(|_| "Could not locate the application.")?;
     session_path(&executable, std::env::home_dir().as_deref())
+}
+
+pub fn prepare_storage() -> anyhow::Result<()> {
+    let path = cookies_path().map_err(anyhow::Error::msg)?;
+    twitch_miner::paths::prepare_storage(&path)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,7 +151,15 @@ impl Login {
 
     pub fn open(&self) -> Result<()> {
         webbrowser::open(self.authorize_url().as_str())
-            .map_err(|_| "Could not open your browser. Try again.")
+            .map_err(|_| "Could not open your browser. Copy the link and open it manually.")
+    }
+
+    fn link_for_copy(&mut self) -> Url {
+        // Preserve a pending browser request unless its return URL has expired.
+        if self.started.elapsed() >= LOGIN_LIMIT {
+            *self = Self::new();
+        }
+        self.authorize_url()
     }
 
     pub fn check(&self, address: &str) -> Result<String> {
@@ -234,35 +260,9 @@ pub fn validate(access: String, settings: Settings) -> Result<Verified> {
 }
 
 fn store(path: &Path, session: Option<(&str, i64)>) -> Result<()> {
-    let storage = CookieStorage::new(path.into());
-    let mut cookies = storage
-        .load_cookies()
-        .map_err(|_| "Could not read the saved session.")?;
-    for list in cookies.values_mut() {
-        list.retain(|cookie| !matches!(cookie.name.as_str(), "auth-token" | "persistent"));
-    }
-    cookies.retain(|_, list| !list.is_empty());
-    if let Some((token, user)) = session {
-        let domain = "www.twitch.tv";
-        let list = cookies.entry(domain.into()).or_default();
-        for (name, value) in [
-            ("auth-token", token.to_owned()),
-            ("persistent", user.to_string()),
-        ] {
-            list.push(PersistedCookie {
-                name: name.into(),
-                value,
-                domain: domain.into(),
-                path: "/".into(),
-                expires: None,
-                secure: true,
-                http_only: true,
-            });
-        }
-    }
-    storage
-        .save_cookies(&cookies)
-        .map_err(|_| "Could not update the local Twitch session.")
+    CookieStorage::new(path.into())
+        .replace_login(session)
+        .map_err(|_| "Could not update the encrypted login. Check your data folder.")
 }
 
 pub enum Panel {
@@ -270,6 +270,7 @@ pub enum Panel {
         login: Login,
         input: Entity<InputState>,
         error: Option<&'static str>,
+        copied: bool,
     },
     Verifying,
     Failed(&'static str),
@@ -331,8 +332,26 @@ impl Glosser {
             login,
             input,
             error,
+            copied: false,
         });
         cx.notify();
+    }
+
+    pub fn copy_login_link(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Panel::Login {
+            login,
+            error,
+            copied,
+            ..
+        }) = &mut self.panel
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                login.link_for_copy().into(),
+            ));
+            *copied = true;
+            *error = None;
+            cx.notify();
+        }
     }
 
     pub fn submit_login(&mut self, cx: &mut Context<Self>) {
@@ -340,6 +359,7 @@ impl Glosser {
             login,
             input,
             error,
+            ..
         }) = &mut self.panel
         else {
             return;

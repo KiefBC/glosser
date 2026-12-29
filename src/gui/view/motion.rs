@@ -40,7 +40,10 @@ impl Motion {
             return self.to;
         };
         let elapsed = now.duration_since(start).as_secs_f32() / 0.48;
-        if elapsed >= 1. {
+        if elapsed == 0. {
+            // Avoid rounding the previous frame through a new target on retarget.
+            self.from
+        } else if elapsed >= 1. {
             self.to
         } else {
             self.to + (self.from - self.to) * (1. - elapsed).powi(3)
@@ -52,6 +55,18 @@ impl Motion {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn first_frame_keeps_the_exact_starting_value() {
+        let now = Instant::now();
+        let motion = Motion {
+            from: 0.1,
+            to: 1.,
+            started: Some(now),
+            ..Default::default()
+        };
+        assert_eq!(motion.value(now), motion.from);
+    }
 
     #[test]
     fn progress_settles_and_retargets_from_the_drawn_position() {

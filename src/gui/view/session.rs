@@ -283,17 +283,14 @@ impl Glosser {
         let ready = priorities::validate(&self.settings, &self.inventory);
         let enabled = active
             || (self.editor.is_none() && self.miner.can_start(&self.inventory) && ready.is_ok());
-        let (title, fg, bg, hover) = if active {
-            ("Stop mining", RED, ERROR_BG, 0x503137)
+        let (title, fg) = if active {
+            ("Stop mining", RED)
         } else if enabled {
-            ("Start mining", INK, ACCENT, HOVER)
+            ("Start mining", ACTION_INK)
+        } else if matches!(self.miner, Miner::Stopping) {
+            ("Stopping…", MUTED)
         } else {
-            let title = if matches!(self.miner, Miner::Stopping) {
-                "Stopping…"
-            } else {
-                "Start mining"
-            };
-            (title, MUTED, SURFACE, SURFACE)
+            ("Start mining", MUTED)
         };
         let toggle = row()
             .id("toggle-mining")
@@ -302,11 +299,16 @@ impl Glosser {
             .gap_2()
             .rounded(px(6.))
             .justify_center()
-            .bg(rgb(bg))
-            .when(active, |el| el.border_1().border_color(rgb(0x684047)))
+            .when(!enabled, |el| el.bg(rgb(SURFACE)))
+            .when(active, |el| {
+                el.bg(rgb(ERROR_BG))
+                    .border_1()
+                    .border_color(rgb(0x684047))
+                    .hover(|el| el.bg(rgb(0x503137)))
+            })
+            .when(enabled && !active, primary_fill)
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .hover(move |el| el.bg(rgb(hover)))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_mining(cx)))
             })
             .child(playback(active, fg))

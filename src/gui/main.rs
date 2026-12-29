@@ -1,7 +1,8 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod account;
 mod artwork;
 mod assets;
-#[cfg(target_os = "macos")]
 mod desktop;
 mod inventory;
 mod mining;
@@ -28,6 +29,7 @@ use monitor::{Monitor, Page};
 use twitch_miner::settings::Settings;
 
 const APP_NAME: &str = "Glosser";
+const APP_ID: &str = "app.glosser.desktop";
 
 struct Glosser {
     inventory: Inventory,
@@ -36,7 +38,6 @@ struct Glosser {
     panel: Option<Panel>,
     miner: Miner,
     monitor: Monitor,
-    #[cfg(target_os = "macos")]
     desktop: desktop::Desktop,
     worker: Option<mining::Worker>,
     closing: bool,
@@ -88,8 +89,8 @@ impl Glosser {
         #[cfg(unix)]
         shutdown::install(cx);
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |this, cx| this.window_close(cx))
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.window_close(window, cx))
                 .unwrap_or(true)
         });
         cx.on_app_quit(|this, _| {
@@ -110,7 +111,6 @@ impl Glosser {
             panel: None,
             miner: Miner::default(),
             monitor: Monitor::default(),
-            #[cfg(target_os = "macos")]
             desktop: desktop::Desktop::new(window, cx),
             worker: None,
             closing: false,
@@ -133,7 +133,6 @@ impl Glosser {
             history_scroll: gpui::UniformListScrollHandle::new(),
             detail_scroll: ScrollHandle::new(),
         };
-        #[cfg(target_os = "macos")]
         this.sync_tray();
         Theme::change(ThemeMode::Dark, None, cx);
         this.inventory.set_exclusions(this.settings.exclude());
@@ -166,13 +165,18 @@ impl Glosser {
         this
     }
 
-    fn window_close(&mut self, cx: &mut Context<Self>) -> bool {
-        #[cfg(target_os = "macos")]
-        if !self.closing && self.closes_to_tray() {
-            cx.hide();
+    fn window_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.closing && self.closes_to_background() {
+            desktop::hide_dashboard(window, cx);
             return false;
         }
         self.request_close(cx)
+    }
+
+    fn close_dashboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.window_close(window, cx) {
+            cx.quit();
+        }
     }
 
     fn quit(&mut self, cx: &mut Context<Self>) {
@@ -232,13 +236,10 @@ impl Glosser {
                 };
                 let previous = this.inventory.selected.clone();
                 if let mining::Event::Claimed(claim) = &event {
-                    #[cfg(target_os = "macos")]
                     if !this.closing && matches!(this.miner, Miner::Active { .. }) {
                         this.desktop
                             .claimed(claim, this.settings.tray_notifications());
                     }
-                    #[cfg(not(target_os = "macos"))]
-                    let _ = claim;
                 }
                 if matches!(this.miner, Miner::Active { .. }) || finished {
                     this.monitor.record(&event);
@@ -412,11 +413,7 @@ impl Glosser {
                 cx.notify();
             }
             "r" if key.modifiers.secondary() => self.refresh(cx),
-            "w" if key.modifiers.secondary() => {
-                if self.window_close(cx) {
-                    cx.quit();
-                }
-            }
+            "w" if key.modifiers.secondary() => self.close_dashboard(window, cx),
             "q" if key.modifiers.secondary() => self.quit(cx),
             "up" | "down" | "left" | "right"
                 if self.panel.is_none()
@@ -448,6 +445,19 @@ impl Glosser {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = desktop::prepare_display() {
+        eprintln!("{APP_NAME} could not start: {error:#}");
+        std::process::exit(1);
+    }
+
+    if let Err(error) = account::prepare_storage() {
+        desktop::report_startup_error(&format!(
+            "Glosser could not prepare your data. Check that the folder is writable.\n{error:#}"
+        ));
+        std::process::exit(1);
+    }
+
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         gpui_component::init(cx);
         cx.on_window_closed(|cx| {
@@ -458,6 +468,10 @@ fn main() {
         .detach();
         let bounds = Bounds::centered(None, size(px(1040.), px(720.)), cx);
         let options = WindowOptions {
+            app_id: Some(APP_ID.into()),
+            #[cfg(target_os = "linux")]
+            window_decorations: (cx.compositor_name() == "Wayland")
+                .then_some(gpui::WindowDecorations::Client),
             titlebar: Some(TitlebarOptions {
                 title: Some(APP_NAME.into()),
                 ..Default::default()
@@ -466,16 +480,16 @@ fn main() {
             window_min_size: Some(size(px(810.), px(510.))),
             ..Default::default()
         };
-        if cx
-            .open_window(options, |window, cx| {
-                let view = cx.new(|cx| Glosser::new(window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .is_err()
-        {
-            eprintln!("{APP_NAME} could not open a window.");
-            cx.quit();
-            return;
+        if let Err(error) = cx.open_window(options, |window, cx| {
+            #[cfg(target_os = "linux")]
+            window.set_window_title(APP_NAME);
+            let view = cx.new(|cx| Glosser::new(window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        }) {
+            desktop::report_startup_error(&format!(
+                "{APP_NAME} could not open a window: {error:#}"
+            ));
+            std::process::exit(1);
         }
         cx.activate(true);
     });

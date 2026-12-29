@@ -261,7 +261,7 @@ pub struct GuiInvalidate {
 pub struct Translator {
     langs: Vec<String>,
     translation: Translation,
-    lang_path: PathBuf,
+    lang_path: Option<PathBuf>,
 }
 
 impl Default for Translator {
@@ -272,14 +272,14 @@ impl Default for Translator {
 
 impl Translator {
     pub fn new() -> Self {
-        let lang_path = Self::get_lang_path();
+        let lang_path = crate::paths::data_dir().map(|dir| dir.join("lang"));
         
         // Start with default translation
         let mut translation = Self::default_translation();
         translation.language_name = DEFAULT_LANG.to_string();
         
         // Load available translation names
-        let mut langs = Self::load_available_languages(&lang_path);
+        let mut langs = lang_path.as_ref().map(Self::load_available_languages).unwrap_or_default();
         
         // Remove default language if present and add it to the front
         langs.retain(|l| l != DEFAULT_LANG);
@@ -289,20 +289,6 @@ impl Translator {
             langs,
             translation,
             lang_path,
-        }
-    }
-
-    fn get_lang_path() -> PathBuf {
-        if let Ok(data_dir) = std::env::var("XDG_DATA_HOME") {
-            PathBuf::from(data_dir).join("twitch-miner").join("lang")
-        } else if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("twitch-miner")
-                .join("lang")
-        } else {
-            PathBuf::from("lang")
         }
     }
 
@@ -534,7 +520,9 @@ impl Translator {
             self.translation = Self::default_translation();
         } else {
             // Load from file
-            let lang_path = self.lang_path.join(format!("{}.json", language));
+            let lang_path = self.lang_path.as_ref()
+                .ok_or("Could not locate the language directory")?
+                .join(format!("{}.json", language));
             match fs::read_to_string(&lang_path) {
                 Ok(content) => {
                     match serde_json::from_str::<Translation>(&content) {
