@@ -27,7 +27,11 @@ fn reward_row(
     live: bool,
     timing: DropTiming,
 ) -> impl IntoElement {
-    let color = if live { MINT } else { reward_color(drop) };
+    let color = if live {
+        MINT
+    } else {
+        completed_reward_color(drop).unwrap_or(ACCENT)
+    };
     let time = if drop.required <= 0 {
         "Watch time unavailable".into()
     } else if drop.claimed || drop.claimable {

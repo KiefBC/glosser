@@ -7,15 +7,14 @@ fn button(
     cx: &Context<Glosser>,
     click: fn(&mut Glosser, &mut Window, &mut Context<Glosser>),
 ) -> impl IntoElement {
-    label(title, 13., if primary { INK } else { TEXT })
+    label(title, 13., if primary { ACTION_INK } else { TEXT })
         .id(title)
         .font_weight(FontWeight::SEMIBOLD)
         .rounded_md()
         .px_4()
         .py_2()
         .cursor_pointer()
-        .bg(rgb(if primary { ACCENT } else { SURFACE }))
-        .hover(move |el| el.bg(rgb(if primary { HOVER } else { LINE })))
+        .when_else(primary, primary_fill, secondary_fill)
         .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
 }
 

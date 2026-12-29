@@ -87,7 +87,7 @@ impl Glosser {
             .border_b_1()
             .border_color(rgb(LINE))
             .cursor_pointer()
-            .when(selected, |el| el.bg(rgb(SELECTED)))
+            .when(selected, |el| el.bg(selection()))
             .when(!selected, |el| el.hover(|el| el.bg(rgb(SESSION))))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window);
@@ -187,7 +187,7 @@ impl Glosser {
                             .px_2()
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .when(selected, |el| el.bg(rgb(SELECTED)))
+                            .when(selected, |el| el.bg(selection()))
                             .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
                             .child(
                                 label(filter.label(), 12., if selected { ACCENT } else { MUTED })
@@ -211,15 +211,17 @@ impl Glosser {
                                     .size(px(14.))
                                     .justify_center()
                                     .rounded(px(3.))
-                                    .border_1()
-                                    .border_color(rgb(MUTED))
-                                    .when(self.inventory.show_completed(), |el| {
-                                        el.bg(rgb(ACCENT)).border_color(rgb(ACCENT)).child(icon(
-                                            IconName::Check,
-                                            12.,
-                                            INK,
-                                        ))
-                                    }),
+                                    .when_else(
+                                        self.inventory.show_completed(),
+                                        |el| {
+                                            el.bg(gradient(ACTION.map(rgb))).child(icon(
+                                                IconName::Check,
+                                                12.,
+                                                ACTION_INK,
+                                            ))
+                                        },
+                                        |el| el.border_1().border_color(rgb(MUTED)),
+                                    ),
                             )
                             .child(label("Show completed", 12., MUTED))
                             .on_click(cx.listener(|this, _, window, cx| {
