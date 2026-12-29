@@ -1,6 +1,6 @@
 use super::*;
 use crate::priorities::Section;
-use gpui::{ease_in_out, Animation, AnimationExt, Rgba};
+use gpui::{ease_in_out, Animation, AnimationExt};
 use std::time::Duration;
 
 fn tab_content(title: &'static str, symbol: IconName, selected: bool) -> impl IntoElement {
@@ -18,12 +18,7 @@ fn tab_content(title: &'static str, symbol: IconName, selected: bool) -> impl In
             .with_animation(
                 "tab-selection",
                 Animation::new(Duration::from_millis(140)).with_easing(ease_in_out),
-                |tab, progress| {
-                    tab.bg(rgb(SESSION).blend(Rgba {
-                        a: progress,
-                        ..rgb(SURFACE)
-                    }))
-                },
+                |tab, progress| tab.bg(selection().opacity(progress)),
             )
             .into_any_element()
     } else {
@@ -151,7 +146,7 @@ impl Glosser {
                     IconName::Settings,
                     captions.then_some("Settings"),
                 )
-                .when(self.editor.is_some(), |el| el.bg(rgb(SELECTED)))
+                .when(self.editor.is_some(), |el| el.bg(selection()))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_settings(Section::General, window, cx)
                 })),

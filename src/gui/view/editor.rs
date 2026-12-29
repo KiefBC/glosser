@@ -9,16 +9,15 @@ fn action(
     cx: &Context<Glosser>,
     edit: impl Fn(&mut Settings) + 'static,
 ) -> impl IntoElement {
-    label(text, 13., if selected { INK } else { ACCENT })
+    label(text, 13., if selected { ACTION_INK } else { ACCENT })
         .id(SharedString::from(id))
         .font_weight(FontWeight::SEMIBOLD)
         .flex_none()
         .rounded_md()
         .px_3()
         .py_1()
-        .bg(rgb(if selected { ACCENT } else { SURFACE }))
         .cursor_pointer()
-        .hover(move |el| el.bg(rgb(if selected { HOVER } else { LINE })))
+        .when_else(selected, primary_fill, secondary_fill)
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(editor) = &mut this.editor {
                 edit(&mut editor.draft);
@@ -217,8 +216,7 @@ impl Glosser {
                             .rounded_md()
                             .px_3()
                             .py_1()
-                            .bg(rgb(SURFACE))
-                            .hover(|el| el.bg(rgb(LINE)))
+                            .map(secondary_fill)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.desktop.test_alert();
                                 cx.notify();
@@ -254,7 +252,7 @@ impl Glosser {
         column().gap_2().flex_none()
             .child(label("Excluded games stay out of the inventory and mining queue. Restoring a game keeps its priority.",13.,MUTED))
             .child(row().gap_2().child(div().flex_1().child(Input::new(&self.exclusion).cleanable(true).bg(rgb(INK))))
-                .child(label("Exclude game",13.,ACCENT).id("exclude-by-name").rounded_md().px_3().py_1().cursor_pointer().bg(rgb(SURFACE)).hover(|el|el.bg(rgb(LINE)))
+                .child(label("Exclude game",13.,ACCENT).id("exclude-by-name").rounded_md().px_3().py_1().cursor_pointer().map(secondary_fill)
                     .on_click(cx.listener(|this,_,window,cx| {
                         let name = this.exclusion.read(cx).value().trim().to_owned();
                         if let Some(editor) = &mut this.editor {
@@ -359,7 +357,7 @@ impl Glosser {
                         .rounded(px(5.))
                         .px_2()
                         .py_2()
-                        .when(selected, |el| el.bg(rgb(SELECTED)))
+                        .when(selected, |el| el.bg(selection()))
                         .cursor_pointer()
                         .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -417,16 +415,15 @@ impl Glosser {
                     )
                     .child(cancel)
                     .child(
-                        label("Save & apply", 13., INK)
+                        label("Save & apply", 13., ACTION_INK)
                             .id("save-settings")
                             .flex_none()
                             .rounded_md()
                             .px_4()
                             .py_2()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .bg(rgb(ACCENT))
                             .cursor_pointer()
-                            .hover(|el| el.bg(rgb(HOVER)))
+                            .map(primary_fill)
                             .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                     ),
             );
