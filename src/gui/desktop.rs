@@ -142,11 +142,11 @@ fn menu_icon(active: bool, cx: &App) -> anyhow::Result<Icon> {
         .as_bytes(0)
         .ok_or_else(|| anyhow::anyhow!("Missing menu icon frame"))?
         .to_vec();
-    // macOS tints the alpha mask. Other tray hosts need a visible color.
+    // macOS tints the alpha mask. Use solid colors at small tray sizes elsewhere.
     let color = if cfg!(target_os = "macos") {
         [0; 3]
     } else if active {
-        [0x79, 0xdf, 0xb8]
+        [0x45, 0x77, 0xd2]
     } else {
         [0xb0, 0xb2, 0xbf]
     };

@@ -15,7 +15,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Changed
 
-- Primary buttons, selections and progress bars now use the Blue Crossing palette, with gradients from ice blue to cobalt and navy.
+- Glosser’s logo, app icon, primary buttons, selections and progress bars now use the Blue Crossing palette, with gradients from ice blue to cobalt and navy.
 - Windows keeps settings, claim history, cached artwork and the encrypted login in `GlosserData` beside the portable EXE. First launch imports data saved by earlier Windows builds.
 - The Linux dashboard and CLI share data regardless of the launch directory. On Windows they share data when installed in the same folder.
 - The desktop app is now **Glosser**. The Cargo package and desktop executable are named `glosser`, and the macOS build produces `Glosser.app` and `Glosser.zip`. Existing sign-ins and preferences carry over.
