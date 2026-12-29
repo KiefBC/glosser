@@ -113,7 +113,7 @@ impl ImageCache {
         }
     }
 
-    fn is_cache_file(name: &str) -> bool {
+    pub(crate) fn is_cache_file(name: &str) -> bool {
         name.strip_suffix(".png")
             .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
     }

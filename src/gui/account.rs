@@ -9,7 +9,7 @@ use std::{
 };
 use twitch_miner::{
     constants::client_type,
-    core::cookies::{CookieStorage, PersistedCookie},
+    core::cookies::CookieStorage,
     settings::Settings,
     utils::{create_nonce, CHARS_HEX_LOWER},
 };
@@ -31,18 +31,22 @@ fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
         .and_then(Path::extension)
         .is_some_and(|ext| ext == "app");
     if !bundled {
-        return Ok("./cookies".into());
+        return Ok("./session.enc".into());
     }
     let home = home
         .filter(|path| path.is_absolute())
         .ok_or("Could not locate your home directory.")?;
     let support = home.join("Library/Application Support");
     let directory = support.join(APP_NAME);
-    let current = directory.join("cookies");
+    let current = directory.join("session.enc");
+    let legacy = directory.join("cookies");
     // A signed-out session is authoritative too. Never restore an older login over it.
     if current
         .try_exists()
-        .map_err(|_| "Could not check the saved session.")?
+        .map_err(|_| "Could not check the encrypted session.")?
+        || legacy
+            .try_exists()
+            .map_err(|_| "Could not check the saved session.")?
     {
         return Ok(current);
     }
@@ -51,7 +55,7 @@ fn session_path(executable: &Path, home: Option<&Path>) -> Result<PathBuf> {
     let previous = support.join(format!("Twitch {APP_NAME}")).join("cookies");
     if previous.is_file() {
         std::fs::create_dir_all(&directory)
-            .and_then(|_| std::fs::rename(previous, &current))
+            .and_then(|_| std::fs::rename(previous, &legacy))
             .map_err(|_| "Could not move the saved session to Glosser.")?;
     }
     Ok(current)
@@ -66,6 +70,11 @@ pub fn cookies_path() -> Result<PathBuf> {
 pub fn cookies_path() -> Result<PathBuf> {
     let executable = std::env::current_exe().map_err(|_| "Could not locate the application.")?;
     session_path(&executable, std::env::home_dir().as_deref())
+}
+
+pub fn prepare_storage() -> anyhow::Result<()> {
+    let path = cookies_path().map_err(anyhow::Error::msg)?;
+    twitch_miner::paths::prepare_storage(&path)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -251,35 +260,9 @@ pub fn validate(access: String, settings: Settings) -> Result<Verified> {
 }
 
 fn store(path: &Path, session: Option<(&str, i64)>) -> Result<()> {
-    let storage = CookieStorage::new(path.into());
-    let mut cookies = storage
-        .load_cookies()
-        .map_err(|_| "Could not read the saved session.")?;
-    for list in cookies.values_mut() {
-        list.retain(|cookie| !matches!(cookie.name.as_str(), "auth-token" | "persistent"));
-    }
-    cookies.retain(|_, list| !list.is_empty());
-    if let Some((token, user)) = session {
-        let domain = "www.twitch.tv";
-        let list = cookies.entry(domain.into()).or_default();
-        for (name, value) in [
-            ("auth-token", token.to_owned()),
-            ("persistent", user.to_string()),
-        ] {
-            list.push(PersistedCookie {
-                name: name.into(),
-                value,
-                domain: domain.into(),
-                path: "/".into(),
-                expires: None,
-                secure: true,
-                http_only: true,
-            });
-        }
-    }
-    storage
-        .save_cookies(&cookies)
-        .map_err(|_| "Could not update the local Twitch session.")
+    CookieStorage::new(path.into())
+        .replace_login(session)
+        .map_err(|_| "Could not update the encrypted login. Check your data folder.")
 }
 
 pub enum Panel {

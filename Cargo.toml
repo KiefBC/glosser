@@ -75,6 +75,11 @@ regex = "1.10"
 sha2 = "0.10"
 urlencoding = "2.1.3"
 
+# Authenticated session storage
+orion = "0.18.2"
+tempfile = "3"
+zeroize = "1"
+
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = { version = "0.28", default-features = false, optional = true }
 

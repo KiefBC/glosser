@@ -21,9 +21,11 @@ Choose the download for your computer from [Releases](https://github.com/KiefBC/
 | --- | --- | --- |
 | Mac with Apple silicon | `Glosser-*-macos-arm64.zip` | Unzip and drag **Glosser** to **Applications**. |
 | Intel Mac | `Glosser-*-macos-x86_64.zip` | Unzip and drag **Glosser** to **Applications**. |
-| Windows x64 | `Glosser-*-windows-x86_64.zip` | Extract the ZIP and open **glosser.exe**. |
+| Windows x64 | `Glosser-*-windows-x86_64.zip` | Extract the ZIP to a folder you can write to and open **glosser.exe**. |
 | Debian or Ubuntu x64 | `Glosser-*-linux-x86_64.deb` | Run `sudo apt install ./Glosser-*-linux-x86_64.deb` from the download folder, then open **Glosser**. |
 | Other Linux x64 distributions | `Glosser-*-linux-x86_64.tar.gz` | Extract the archive, open its folder and run `./bin/glosser`. |
+
+**Updating on Windows** — Quit Glosser, replace `glosser.exe` in the same folder and leave `GlosserData` in place. When upgrading from a build that used Windows AppData, open the new EXE in the folder where you want to keep your data. The first copy you launch imports your settings, history, artwork and login.
 
 **NixOS** users can run `nix-build` in the repository and then `./result/bin/glosser`. Under WSL, use WSLg to run the Linux app or extract the Windows ZIP on Windows. Each system keeps its own sign-in.
 
@@ -86,15 +88,21 @@ Use **Send test notification** in **Settings → General** to check alerts. Linu
 
 ## Where your data lives
 
-Glosser stores settings, claim history, cached artwork and the saved Twitch session for your user account. Keep the `cookies` file private.
+Glosser encrypts the Twitch login in `session.enc` and keeps a random key separately in your user profile. It unlocks the login when you open Glosser, without asking for a password. Moving the Windows folder under the same user account keeps you signed in. Copying it to another computer or account requires a fresh Twitch sign-in.
 
-| System | Storage |
-| --- | --- |
-| Linux | `$XDG_DATA_HOME/twitch-miner` or `~/.local/share/twitch-miner` |
-| Windows | `%LOCALAPPDATA%\Glosser` |
-| macOS | The app keeps its login in `~/Library/Application Support/Glosser`. Other data stays in `~/.local/share/twitch-miner` unless you set `XDG_DATA_HOME`. |
+| System | App data | Key file |
+| --- | --- | --- |
+| Windows | `GlosserData` next to `glosser.exe` | `%LOCALAPPDATA%\Glosser\session.key` |
+| Linux | `~/.local/share/twitch-miner` | `~/.local/state/glosser/session.key` |
+| macOS | `~/Library/Application Support/Glosser` for the login and `~/.local/share/twitch-miner` for other data | `~/Library/Application Support/Glosser Keys/session.key` |
 
-On Linux and Windows the CLI and dashboard share the default session. Signing out removes that session. If you used an older CLI with a local `./cookies` file, sign in once in the dashboard or pass `--cookies ./cookies` to the CLI. The Mac CLI still defaults to `./cookies`.
+On Linux, `XDG_DATA_HOME` and `XDG_STATE_HOME` override the data and state roots. The Mac also honors `XDG_DATA_HOME` for settings, history and artwork.
+
+**Keep both locations private.** A program running as you can read the key and the encrypted login. Settings, claim history and cached images remain readable. Share the original release ZIP, never your working folder.
+
+On upgrade, Glosser checks that the encrypted login opens before removing the old default `cookies` file. Signing out clears the saved Twitch login for this copy. Older builds may ask you to sign in again and save a plaintext file.
+
+The Linux dashboard and CLI share a session. On Windows they share one when the executables are in the same folder. The Mac CLI defaults to `./session.enc`. Passing `--cookies ./cookies` to the CLI upgrades a legacy JSON file in place.
 
 ## Troubleshooting
 

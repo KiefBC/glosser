@@ -451,6 +451,13 @@ fn main() {
         std::process::exit(1);
     }
 
+    if let Err(error) = account::prepare_storage() {
+        desktop::report_startup_error(&format!(
+            "Glosser could not prepare your data. Check that the folder is writable.\n{error:#}"
+        ));
+        std::process::exit(1);
+    }
+
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         gpui_component::init(cx);
         cx.on_window_closed(|cx| {

@@ -1,17 +1,17 @@
-//! Per-user storage shared by the dashboard and command-line client.
-use std::path::PathBuf;
+//! Application data and the separate, per-user session encryption key.
+use std::path::{Path, PathBuf};
 
+#[cfg(any(windows, test))]
+mod portable;
 #[cfg(windows)]
 const DATA_HOME: &str = "LOCALAPPDATA";
 #[cfg(not(windows))]
 const DATA_HOME: &str = "XDG_DATA_HOME";
 
 fn user_data_dir(base: Option<PathBuf>, home: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-    // Shortcuts and desktop launchers can start in arbitrary, even shared, directories.
     let (fallback, application) = if cfg!(windows) {
         ("AppData/Local", "Glosser")
     } else {
-        // Preserve the existing settings, language files, artwork and account history.
         (".local/share", "twitch-miner")
     };
     let base = base
@@ -20,25 +20,77 @@ fn user_data_dir(base: Option<PathBuf>, home: impl FnOnce() -> Option<PathBuf>) 
     Some(base.join(application))
 }
 
-pub(crate) fn data_dir() -> Option<PathBuf> {
+fn profile_dir() -> Option<PathBuf> {
     user_data_dir(
         std::env::var_os(DATA_HOME).map(PathBuf::from),
         std::env::home_dir,
     )
 }
 
+#[cfg(windows)]
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    // A shortcut can supply any working directory. Anchor portable data to the EXE.
+    std::env::current_exe()
+        .ok()?
+        .parent()
+        .map(|dir| dir.join("GlosserData"))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    profile_dir()
+}
+
+pub(crate) fn session_key() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let directory = profile_dir()?;
+    #[cfg(target_os = "macos")]
+    let directory = std::env::home_dir()?.join("Library/Application Support/Glosser Keys");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let directory = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|base| base.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))?
+        .join("glosser");
+    directory
+        .is_absolute()
+        .then(|| directory.join("session.key"))
+}
+
+pub(crate) fn history_path(user_id: i64) -> Option<PathBuf> {
+    let directory = data_dir()?;
+    #[cfg(windows)]
+    let directory = directory.join("history");
+    Some(directory.join(format!("claims-{user_id}.json")))
+}
+
 /// The unbundled Mac client has always used a user-selected working directory.
 pub fn default_cookies_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        Some("./cookies".into())
+        Some("./session.enc".into())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        data_dir().map(|dir| dir.join("cookies"))
+        data_dir().map(|dir| dir.join("session.enc"))
     }
 }
 
+/// Run once before loading preferences or starting any background workers.
+pub fn prepare_storage(session: &Path) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        let dir = session
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("Missing portable folder"))?;
+        portable::prepare(dir, profile_dir().as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        crate::core::cookies::CookieStorage::new(session.to_owned())
+            .migrate_from(&session.with_file_name("cookies"))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

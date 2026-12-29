@@ -47,8 +47,13 @@ async fn main() -> Result<()> {
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
 
     let cookies = || {
-        cli.cookies.or_else(twitch_miner::paths::default_cookies_path)
-            .ok_or_else(|| anyhow::anyhow!("Could not locate your user data directory. Use --cookies."))
+        if let Some(path) = cli.cookies {
+            return Ok::<_, anyhow::Error>(path);
+        }
+        let path = twitch_miner::paths::default_cookies_path()
+            .ok_or_else(|| anyhow::anyhow!("Could not locate your user data directory. Use --cookies."))?;
+        twitch_miner::paths::prepare_storage(&path)?;
+        Ok(path)
     };
     match cli.command {
         Some(Commands::Status) => cmd_status(),

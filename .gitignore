@@ -4,7 +4,11 @@
 
 # Cookies and auth
 cookies
+!/src/core/cookies/
 *.cookies.json
+session.enc
+session.key
+GlosserData/
 
 # Documentation (moved to docs/)
 docs/

@@ -69,51 +69,6 @@ fn storage_path() -> std::path::PathBuf {
 }
 
 #[test]
-fn sign_out_removes_all_saved_sessions_preserving_unrelated_cookies() {
-    let path = storage_path();
-    let storage = CookieStorage::new(path.clone());
-    storage
-        .save_cookie("auth-token", "old", "twitch.tv")
-        .unwrap();
-    storage
-        .save_cookie("unique_id", "fixture", "www.twitch.tv")
-        .unwrap();
-    store(&path, Some(("fresh", 123))).unwrap();
-    assert_eq!(storage.get_cookie("auth-token").as_deref(), Some("fresh"));
-    assert_eq!(storage.get_cookie("persistent").as_deref(), Some("123"));
-    store(&path, None).unwrap();
-    assert!(storage.get_cookie("auth-token").is_none());
-    assert!(storage.get_cookie("persistent").is_none());
-    assert_eq!(storage.get_cookie("unique_id").as_deref(), Some("fixture"));
-    std::fs::remove_file(path).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn rewritten_session_files_are_private() {
-    use std::os::unix::fs::PermissionsExt;
-    let path = storage_path();
-    std::fs::write(&path, "{}").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    CookieStorage::new(path.clone())
-        .save_cookie("auth-token", "test", "www.twitch.tv")
-        .unwrap();
-    let permissions = std::fs::metadata(&path).unwrap().permissions().mode();
-    std::fs::remove_file(path).unwrap();
-    assert_eq!(permissions & 0o077, 0);
-}
-
-#[test]
-fn unreadable_cookie_data_is_never_overwritten() {
-    let path = storage_path();
-    std::fs::write(&path, "broken").unwrap();
-    let result = store(&path, Some(("fresh", 123)));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken");
-    std::fs::remove_file(path).unwrap();
-    assert!(result.is_err());
-}
-
-#[test]
 fn pasted_return_url_must_match_the_current_unexpired_login() {
     let login = Login::new();
     let url = login.authorize_url();
@@ -188,13 +143,13 @@ fn finder_session_stays_outside_the_bundle_and_survives_relocation() {
     ] {
         assert_eq!(
             session_path(Path::new(executable), Some(&home)).unwrap(),
-            home.join("Library/Application Support/Glosser/cookies")
+            home.join("Library/Application Support/Glosser/session.enc")
         );
         assert!(session_path(Path::new(executable), None).is_err());
     }
     assert_eq!(
         session_path(Path::new("/tmp/target/release/glosser"), Some(&home)).unwrap(),
-        Path::new("./cookies")
+        Path::new("./session.enc")
     );
     assert!(!home.exists());
 }
@@ -205,19 +160,19 @@ fn bundled_upgrade_moves_the_saved_session_once_and_respects_sign_out() {
     let executable = Path::new("/Applications/Glosser.app/Contents/MacOS/glosser");
     let support = home.join("Library/Application Support");
     let previous = support.join(format!("Twitch {APP_NAME}")).join("cookies");
-    let current = support.join("Glosser/cookies");
-    store(&previous, Some(("before", 123))).unwrap();
-
+    let current = support.join("Glosser/session.enc");
+    let legacy = support.join("Glosser/cookies");
+    std::fs::create_dir_all(previous.parent().unwrap()).unwrap();
+    std::fs::write(&previous, b"original").unwrap();
     assert_eq!(session_path(executable, Some(&home)).unwrap(), current);
     assert!(!previous.exists());
-    let storage = CookieStorage::new(current.clone());
-    assert_eq!(storage.get_cookie("auth-token").as_deref(), Some("before"));
+    assert_eq!(std::fs::read(&legacy).unwrap(), b"original");
 
-    // An older app can still write its own session after the upgrade.
-    store(&previous, Some(("older-build", 456))).unwrap();
-    store(&current, None).unwrap();
+    // The encrypted file, including a signed-out session, is authoritative.
+    std::fs::rename(&legacy, &current).unwrap();
+    std::fs::write(&previous, b"older-build").unwrap();
     assert_eq!(session_path(executable, Some(&home)).unwrap(), current);
-    assert!(storage.get_cookie("auth-token").is_none());
+    assert!(!legacy.exists());
     assert!(previous.is_file());
     std::fs::remove_dir_all(home).unwrap();
 }
@@ -230,9 +185,10 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
 
     const CHILD: &str = "GLOSSER_TEST_STORAGE";
     if let Some(expected) = env::var_os(CHILD) {
+        prepare_storage().unwrap();
         let directory = PathBuf::from(expected);
         let cookies = cookies_path().unwrap();
-        assert_eq!(cookies, directory.join("cookies"));
+        assert_eq!(cookies, directory.join("session.enc"));
         assert_eq!(default_cookies_path(), Some(cookies.clone()));
         assert!(Source::detect() == Source::SignedOut);
         store(&cookies, Some(("fixture", 123))).unwrap();
@@ -251,17 +207,31 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
         return;
     }
 
-    let root = storage_path().with_extension("dir");
-    let launcher = root.join("launcher");
-    let data = root.join("User données");
-    let (variable, subdir) = if cfg!(windows) {
-        ("LOCALAPPDATA", "Glosser")
+    let root = tempfile::tempdir().unwrap();
+    let launcher = root.path().join("launcher");
+    let profile = root.path().join("User données");
+    let program = env::current_exe().unwrap();
+    let (program, data, key) = if cfg!(windows) {
+        let portable = root.path().join("Portable Glösser");
+        fs::create_dir_all(&portable).unwrap();
+        let exe = portable.join("glosser.exe");
+        fs::copy(program, &exe).unwrap();
+        (
+            exe,
+            portable.join("GlosserData"),
+            profile.join("Glosser/session.key"),
+        )
     } else {
-        ("XDG_DATA_HOME", "twitch-miner")
+        (
+            program,
+            profile.join("twitch-miner"),
+            profile.join("state/glosser/session.key"),
+        )
     };
+    fs::create_dir_all(&launcher).unwrap();
     let unrelated = launcher.join("cookies");
-    store(&unrelated, Some(("unrelated", 456))).unwrap();
-    let child = Command::new(env::current_exe().unwrap())
+    fs::write(&unrelated, b"unrelated").unwrap();
+    let child = Command::new(program)
         .args([
             "--exact",
             "account::tests::desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session",
@@ -269,8 +239,10 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
         ])
         .current_dir(&launcher)
         .env_remove("TWITCH_AUTH_TOKEN")
-        .env(variable, &data)
-        .env(CHILD, data.join(subdir))
+        .env("LOCALAPPDATA", &profile)
+        .env("XDG_DATA_HOME", &profile)
+        .env("XDG_STATE_HOME", profile.join("state"))
+        .env(CHILD, &data)
         .output()
         .unwrap();
     assert!(
@@ -278,13 +250,9 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
         "{}",
         String::from_utf8_lossy(&child.stderr)
     );
-    assert!(data.join(subdir).join("cookies").is_file());
-    assert_eq!(
-        CookieStorage::new(unrelated)
-            .get_cookie("auth-token")
-            .as_deref(),
-        Some("unrelated")
-    );
+    assert!(data.join("session.enc").is_file());
+    assert!(!data.join("session.key").exists());
+    assert!(key.is_file());
+    assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
     assert_eq!(fs::read_dir(launcher).unwrap().count(), 1);
-    fs::remove_dir_all(root).unwrap();
 }
