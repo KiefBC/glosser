@@ -25,7 +25,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 - The live monitor keeps the active channel, current drop and watch time visible while you browse other campaigns.
 - **Campaigns** lists games alphabetically. Within each game, active and upcoming campaigns appear by earliest deadline, followed by expired campaigns. Search and filters keep this order.
 - Deadline warnings now account for each drop's deadline and the watch time needed to complete prerequisite drops.
-- Desktop CI runs tests and Clippy alongside packaging on Linux, Windows and both Mac architectures. Draft releases still require every check to pass.
+- Desktop CI runs tests and Clippy in parallel with packaging on Linux and Windows. On macOS, one runner per architecture verifies Glosser and then packages it. Mac jobs retry Rust downloads. Draft releases still require every check to pass.
 
 ### Fixed
 

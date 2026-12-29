@@ -48,7 +48,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  # Tests and Clippy share a debug build. Release builds can start independently.
+  # Linux and Windows run verification and packaging in parallel.
   verify-linux:
     needs: version
     runs-on: ubuntu-24.04
@@ -75,22 +75,16 @@ jobs:
       - run: make verify CARGO_FLAGS=--locked
 
   verify:
+    name: verify (windows-2025)
     needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-2025, macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    runs-on: windows-2025
     steps:
       - *checkout
       - run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
       - run: rustup default stable
       - *rust-cache
-      - if: runner.os == 'Windows'
-        shell: pwsh
+      - shell: pwsh
         run: .\packaging\windows\package.ps1 -VerifyOnly
-      - if: runner.os == 'macOS'
-        run: make verify CARGO_FLAGS=--locked
 
   linux:
     needs: version
@@ -154,6 +148,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # Acquire one hosted Mac per architecture for both verification and packaging.
   macos:
     needs: version
     strategy:
@@ -163,11 +158,26 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      CARGO_NET_RETRY: '5'
     steps:
       - *checkout
-      - run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Install stable Rust and Clippy
+        run: |
+          # rustup downloads the channel manifest before Cargo's retries apply.
+          for attempt in 1 2 3; do
+            if rustup toolchain install stable --profile minimal --component clippy --no-self-update; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "::warning::Rust installation failed. Retrying in $delay seconds."
+            sleep "$delay"
+          done
       - run: rustup default stable
       - *rust-cache
+      - run: make verify CARGO_FLAGS=--locked
       - run: make macos-app
       - name: Validate the app archive and label its architecture
         run: |
