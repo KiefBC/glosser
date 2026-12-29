@@ -61,6 +61,7 @@ fn sort_campaigns(campaigns: &mut [Campaign]) {
             .chars()
             .flat_map(char::to_lowercase)
             .cmp(b.game.chars().flat_map(char::to_lowercase))
+            .then_with(|| (a.status == "Expired").cmp(&(b.status == "Expired")))
             .then_with(|| a.ends_at.cmp(&b.ends_at))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -72,18 +73,23 @@ impl Inventory {
             return false;
         };
         let mut changed = false;
+        let mut expired = false;
         for c in &mut snapshot.campaigns {
             if c.status == "Expired" {
                 continue;
             }
             if now >= c.ends_at {
                 c.status = "Expired".into();
+                expired = true;
             } else if c.status == "Upcoming" && now >= c.starts_at {
                 c.status = "Active".into();
             } else {
                 continue;
             }
             changed = true;
+        }
+        if expired {
+            sort_campaigns(&mut snapshot.campaigns);
         }
         if changed {
             self.rebuild_visible();
@@ -258,6 +264,10 @@ mod tests {
         }
     }
 
+    fn ids(state: &Inventory) -> Vec<&str> {
+        state.visible().map(|c| c.id.as_str()).collect()
+    }
+
     #[test]
     fn campaigns_stay_grouped_by_game_then_deadline_across_refreshes_and_filters() {
         let mut state = Inventory::default();
@@ -278,7 +288,6 @@ mod tests {
             ],
             ..snapshot()
         };
-        let ids = |state: &Inventory| state.visible().map(|c| c.id.clone()).collect::<Vec<_>>();
         state.finish(Ok(data.clone()));
         assert_eq!(ids(&state), ["first", "other", "also", "early", "late"]);
         assert_eq!(state.selected.as_deref(), Some("first"));
@@ -294,6 +303,38 @@ mod tests {
         state.finish(Ok(data));
         assert_eq!(ids(&state), ["late", "also", "early"]);
         assert_eq!(state.selected.as_deref(), Some("early"));
+    }
+
+    #[test]
+    fn expired_campaigns_stay_last_within_their_game_even_as_deadlines_pass() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let entry = |id: &str, status, hours| Campaign {
+            id: id.into(),
+            starts_at: now + chrono::Duration::hours(if status == "Upcoming" { 2 } else { -3 }),
+            ends_at: now + chrono::Duration::hours(hours),
+            ..campaign("Rise Online World", status)
+        };
+        let mut state = Inventory::default();
+        state.finish(Ok(Dashboard {
+            campaigns: vec![
+                entry("past", "Expired", -1),
+                entry("later", "Active", 4),
+                campaign("Warframe", "Active"),
+                entry("soon", "Active", 1),
+                entry("next", "Upcoming", 3),
+            ],
+            ..snapshot()
+        }));
+        assert_eq!(ids(&state), ["soon", "next", "later", "past", "Warframe"]);
+        assert_eq!(state.selected.as_deref(), Some("soon"));
+
+        state.change_filter(Filter::Linked);
+        state.search("rise");
+        assert!(state.tick(now + chrono::Duration::hours(1)));
+        assert_eq!(ids(&state), ["next", "later", "past", "soon"]);
+        assert_eq!(state.selected.as_deref(), Some("soon"));
+        state.change_filter(Filter::Expired);
+        assert_eq!(ids(&state), ["past", "soon"]);
     }
 
     #[test]
