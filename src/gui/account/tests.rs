@@ -224,7 +224,7 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
     } else {
         (
             program,
-            profile.join("twitch-miner"),
+            profile.join("glosser"),
             profile.join("state/glosser/session.key"),
         )
     };
