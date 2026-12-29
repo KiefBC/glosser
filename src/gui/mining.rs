@@ -10,7 +10,7 @@ use tokio::{
     time::timeout,
 };
 use twitch_miner::{
-    constants::State,
+    constants::{PriorityMode, State},
     core::twitch::{ClaimedReward, InventoryStatus, TwitchClient},
     settings::Settings,
 };
@@ -420,10 +420,39 @@ impl Miner {
         !matches!(self, Self::Stopping)
     }
 
-    pub fn save_settings(&self, current: &Settings, draft: &mut Settings) -> Outcome {
-        let reselect = current.priority() != draft.priority()
-            || current.priority_mode() != draft.priority_mode()
-            || current.exclude() != draft.exclude()
+    pub fn change_mode(
+        &self,
+        settings: &mut Settings,
+        inventory: &crate::inventory::Inventory,
+        mode: PriorityMode,
+    ) -> Outcome {
+        if settings.priority_mode() == mode {
+            return Ok(());
+        }
+        let mut draft = settings.clone();
+        draft.set_priority_mode(mode);
+        self.save_settings(settings, &mut draft, inventory)?;
+        *settings = draft;
+        Ok(())
+    }
+
+    pub fn requires_rank_validation(&self, current: &Settings, draft: &Settings) -> bool {
+        matches!(self, Self::Active { .. })
+            && draft.priority_mode() == PriorityMode::PriorityOnly
+            && priorities::changed(current, draft)
+    }
+
+    pub fn save_settings(
+        &self,
+        current: &Settings,
+        draft: &mut Settings,
+        inventory: &crate::inventory::Inventory,
+    ) -> Outcome {
+        // Recheck at save time in case the inventory changed while editing.
+        if self.requires_rank_validation(current, draft) {
+            priorities::validate(draft, inventory)?;
+        }
+        let reselect = priorities::changed(current, draft)
             || current.auto_claim() != draft.auto_claim()
             || current.available_drops_check() != draft.available_drops_check()
             || current.enable_badges_emotes() != draft.enable_badges_emotes()

@@ -10,6 +10,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 - Desktop packages for Linux, NixOS and Windows, plus a release workflow that checks the app on Linux, Windows and both Mac architectures and stages a draft with checksums.
 - **Copy link** on the sign-in screen lets you open Twitch manually when the default browser is unavailable, including under WSL.
 - The **History** tab lists claimed drops for the signed-in account, newest first. Search by game or reward name. Rewards shared across campaigns appear once.
+- Choose **Ending soonest**, **Priority only** or **Low availability first** from the status bar’s **Mode** menu without leaving your current page.
 - Turn off **Auto-claim drops** to claim rewards manually in your Twitch inventory. Automatic claiming stays on by default.
 - Use **Clear image cache** in Settings to remove downloaded campaign covers and reward images. Glosser reloads them as needed.
 - Sort **Channels** by channel name, game or viewer count. Click the same header again to reverse the order. The channel you're watching stays first.
@@ -28,6 +29,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Fixed
 
+- During mining, **Settings** and the **Mode** menu both prevent **Priority only** changes that would leave no linked game ranked.
 - Fixed a Windows issue where Twitch sign-in succeeded but the dashboard showed **Inventory unavailable**.
 - Glosser starts under WSLg via X11 when the available Wayland protocol is too old.
 - Progress animations keep the exact starting value when the target changes, including on Windows.

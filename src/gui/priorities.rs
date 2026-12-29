@@ -14,12 +14,24 @@ pub struct Editor {
     pub error: Option<&'static str>,
 }
 
+pub const MODES: [PriorityMode; 3] = [
+    PriorityMode::EndingSoonest,
+    PriorityMode::PriorityOnly,
+    PriorityMode::LowAvblFirst,
+];
+
 pub fn mode_label(mode: PriorityMode) -> &'static str {
     match mode {
         PriorityMode::EndingSoonest => "Ending soonest",
         PriorityMode::PriorityOnly => "Priority only",
         PriorityMode::LowAvblFirst => "Low availability first",
     }
+}
+
+pub fn changed(current: &Settings, draft: &Settings) -> bool {
+    current.priority_mode() != draft.priority_mode()
+        || current.priority() != draft.priority()
+        || current.exclude() != draft.exclude()
 }
 
 pub fn games<'a>(settings: &Settings, inventory: &'a Inventory) -> Vec<&'a str> {
@@ -58,7 +70,7 @@ pub fn validate(settings: &Settings, inventory: &Inventory) -> Result<(), &'stat
             .iter()
             .any(|g| games.contains(&g.as_str()))
     {
-        return Err("Add a linked game in Priorities to start mining");
+        return Err("Add a linked game in Settings → Priorities to use Priority only.");
     }
     Ok(())
 }

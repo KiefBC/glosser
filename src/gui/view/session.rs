@@ -1,9 +1,12 @@
 use super::*;
-use crate::{
-    inventory::Inventory,
-    mining::ChannelRow,
-    priorities::{self, Section},
+use crate::{inventory::Inventory, mining::ChannelRow, priorities};
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    menu::{DropdownMenu, PopupMenuItem},
+    notification::Notification,
+    WindowExt,
 };
+use twitch_miner::constants::PriorityMode;
 
 fn playback(active: bool, color: u32) -> impl IntoElement {
     canvas(
@@ -334,6 +337,74 @@ impl Glosser {
             )
     }
 
+    fn choose_mode(&mut self, mode: PriorityMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.draft.set_priority_mode(mode);
+            editor.error = None;
+        } else if self.settings.priority_mode() != mode {
+            match self
+                .miner
+                .change_mode(&mut self.settings, &self.inventory, mode)
+            {
+                Ok(()) => {
+                    window.remove_notification::<PriorityMode>(cx);
+                    self.monitor.log(format!(
+                        "Mining mode changed to {}.",
+                        priorities::mode_label(mode)
+                    ));
+                }
+                Err(message) => {
+                    self.monitor.log(message);
+                    window.push_notification(
+                        Notification::error(message)
+                            .id::<PriorityMode>()
+                            .title("Mode unchanged"),
+                        cx,
+                    );
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn mode_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (title, selected, hint) = match &self.editor {
+            Some(editor) => (
+                "Draft mode",
+                editor.draft.priority_mode(),
+                "Change the draft mode. Save & apply to use it.",
+            ),
+            None => ("Mode", self.settings.priority_mode(), "Change mining mode"),
+        };
+        let view = cx.weak_entity();
+        let focus = self.focus.clone();
+        Button::new("mining-mode")
+            .ghost()
+            .small()
+            .compact()
+            .cursor_pointer()
+            .child(readout(title, priorities::mode_label(selected), ACCENT))
+            .child(icon(IconName::ChevronDown, 14., ACCENT))
+            .tooltip(hint)
+            .dropdown_menu(move |menu, _, _| {
+                let menu = menu.action_context(focus.clone());
+                priorities::MODES.into_iter().fold(menu, |menu, mode| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new(priorities::mode_label(mode))
+                            .checked(selected == mode)
+                            .on_click(move |_, window, cx| {
+                                let _ =
+                                    view.update(cx, |this, cx| this.choose_mode(mode, window, cx));
+                            }),
+                    )
+                })
+            })
+    }
+
     pub(super) fn health(&self, cx: &Context<Self>) -> Div {
         let (connection, color) = match &self.miner {
             Miner::Active {
@@ -353,7 +424,6 @@ impl Glosser {
             "Refresh"
         };
         let refresh_hint = format!("{refresh} inventory · Last updated {updated}");
-        let mode = priorities::mode_label(self.settings.priority_mode());
         row()
             .flex_none()
             .h(px(HEALTH_HEIGHT))
@@ -371,20 +441,7 @@ impl Glosser {
             .child(separator(14.))
             .child(readout("Channels online", count, TEXT))
             .child(separator(14.))
-            .child(
-                row()
-                    .id("priorities")
-                    .h_full()
-                    .gap_2()
-                    .cursor_pointer()
-                    .child(icon(IconName::SortAscending, 15., ACCENT))
-                    .child(readout("Mode", mode, ACCENT))
-                    .hover(|el| el.underline())
-                    .tooltip(|window, cx| Tooltip::new("Edit priorities").build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(Section::Priorities, window, cx)
-                    })),
-            )
+            .child(self.mode_menu(cx))
             .child(separator(14.))
             .child(
                 row()
