@@ -6,10 +6,19 @@
 <p align="center"><strong>Twitch Drops Miner</strong> for macOS, Linux and Windows</p>
 
 <p align="center">
-  <img src="assets/glosser.png" width="900" alt="Glosser showing the Winter chest for Albion Online at 65% (39 of 60 minutes), with campaigns on the left and rewards on the right">
+  <img src="assets/glosser.png" width="900" alt="Glosser’s Campaigns tab showing 65% progress (39 of 60 minutes) toward the Winter chest in Albion Online, with rewards on the right.">
 </p>
 
 Glosser mines Twitch Drops in the background without playing video. It selects **one eligible channel at a time** based on your game priorities and switches channels as needed. By default, it claims rewards as you earn them.
+
+<details>
+<summary>Watch a 15-second dashboard tour with sample data</summary>
+
+<p align="center">
+  <img src="assets/glosser-tour.gif" width="900" alt="Glosser keeps mining Albion Online while you filter linked campaigns, inspect Black Desert rewards, sort channels by game, check claim history and open the Mode menu.">
+</p>
+
+</details>
 
 Glosser is an independent app. It is not affiliated with or endorsed by Twitch.
 
