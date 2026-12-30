@@ -4,6 +4,8 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-30
+
 ### Added
 
 - Glosser now runs on Linux (X11 and Wayland) and Windows with native tray controls, background mining and desktop notifications. Linux can also minimize to the taskbar without a tray.
