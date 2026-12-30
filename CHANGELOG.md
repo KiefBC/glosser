@@ -17,6 +17,7 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Changed
 
+- Linux and macOS now store app data in `~/.local/share/glosser` by default. Glosser moves the previous folder automatically unless the destination already exists.
 - Glosser’s logo, app icon, primary buttons, selections and progress bars now use the Blue Crossing palette, with gradients from ice blue to cobalt and navy.
 - The live mining bar keeps a solid, full-height blue-to-mint fill. Only its leading edge ripples as watch time advances.
 - Windows keeps settings, claim history, cached artwork and the encrypted login in `GlosserData` beside the portable EXE. First launch imports data saved by earlier Windows builds.

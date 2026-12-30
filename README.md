@@ -93,12 +93,14 @@ Glosser encrypts the Twitch login in `session.enc` and keeps a random key separa
 | System | App data | Key file |
 | --- | --- | --- |
 | Windows | `GlosserData` next to `glosser.exe` | `%LOCALAPPDATA%\Glosser\session.key` |
-| Linux | `~/.local/share/twitch-miner` | `~/.local/state/glosser/session.key` |
-| macOS | `~/Library/Application Support/Glosser` for the login and `~/.local/share/twitch-miner` for other data | `~/Library/Application Support/Glosser Keys/session.key` |
+| Linux | `~/.local/share/glosser` | `~/.local/state/glosser/session.key` |
+| macOS | `~/Library/Application Support/Glosser` for the login and `~/.local/share/glosser` for other data | `~/Library/Application Support/Glosser Keys/session.key` |
 
 On Linux, `XDG_DATA_HOME` and `XDG_STATE_HOME` override the data and state roots. The Mac also honors `XDG_DATA_HOME` for settings, history and artwork.
 
 **Keep both locations private.** A program running as you can read the key and the encrypted login. Settings, claim history and cached images remain readable. Share the original release ZIP, never your working folder.
+
+On Linux and macOS, Glosser moves the previous data folder to `glosser` on first launch. If the new folder already exists, Glosser uses it and leaves the old folder untouched.
 
 On upgrade, Glosser checks that the encrypted login opens before removing the old default `cookies` file. Signing out clears the saved Twitch login for this copy. Older builds may ask you to sign in again and save a plaintext file.
 

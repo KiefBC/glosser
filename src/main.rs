@@ -46,6 +46,9 @@ async fn main() -> Result<()> {
         .finish();
     tracing::subscriber::set_global_default(subscriber).expect("Failed to set tracing subscriber");
 
+    #[cfg(not(windows))]
+    twitch_miner::paths::migrate_data_dir()?;
+
     let cookies = || {
         if let Some(path) = cli.cookies {
             return Ok::<_, anyhow::Error>(path);

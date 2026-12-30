@@ -73,6 +73,8 @@ pub fn cookies_path() -> Result<PathBuf> {
 }
 
 pub fn prepare_storage() -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    twitch_miner::paths::migrate_data_dir()?;
     let path = cookies_path().map_err(anyhow::Error::msg)?;
     twitch_miner::paths::prepare_storage(&path)
 }

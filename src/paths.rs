@@ -12,7 +12,7 @@ fn user_data_dir(base: Option<PathBuf>, home: impl FnOnce() -> Option<PathBuf>) 
     let (fallback, application) = if cfg!(windows) {
         ("AppData/Local", "Glosser")
     } else {
-        (".local/share", "twitch-miner")
+        (".local/share", "glosser")
     };
     let base = base
         .filter(|p| p.is_absolute())
@@ -39,6 +39,36 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 #[cfg(not(windows))]
 pub(crate) fn data_dir() -> Option<PathBuf> {
     profile_dir()
+}
+
+/// Run before reading settings, including CLI commands that bypass the default login.
+#[cfg(not(windows))]
+pub fn migrate_data_dir() -> anyhow::Result<()> {
+    if let Some(directory) = data_dir() {
+        move_legacy_directory(&directory)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_legacy_directory(directory: &Path) -> anyhow::Result<()> {
+    use std::{fs, io::ErrorKind};
+
+    // An existing Glosser profile is authoritative, even after signing out.
+    if directory.try_exists()? {
+        return Ok(());
+    }
+    let legacy = directory.with_file_name("twitch-miner");
+    match fs::symlink_metadata(&legacy) {
+        Ok(metadata) if metadata.is_dir() => {
+            // Rename siblings together to preserve permissions and avoid a partial import.
+            fs::rename(legacy, directory)?;
+        }
+        Ok(_) => anyhow::bail!("The old Glosser data path is not a regular directory."),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 pub(crate) fn session_key() -> Option<PathBuf> {
@@ -95,6 +125,48 @@ pub fn prepare_storage(session: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
+    #[test]
+    fn upgrade_moves_the_whole_profile_once() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("twitch-miner");
+        let current = root.path().join("glosser");
+        move_legacy_directory(&current).unwrap();
+        assert!(!current.exists());
+
+        std::fs::create_dir_all(legacy.join("cache")).unwrap();
+        let files = [
+            "settings.json",
+            "claims-42.json",
+            "cache/image",
+            "session.enc",
+        ];
+        for file in files {
+            std::fs::write(legacy.join(file), file).unwrap();
+        }
+        move_legacy_directory(&current).unwrap();
+        move_legacy_directory(&current).unwrap();
+        assert!(!legacy.exists());
+        for file in files {
+            assert_eq!(std::fs::read_to_string(current.join(file)).unwrap(), file);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn upgrade_never_imports_an_old_login_into_an_existing_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("twitch-miner");
+        let current = root.path().join("glosser");
+        std::fs::create_dir(&legacy).unwrap();
+        std::fs::create_dir(&current).unwrap();
+        std::fs::write(legacy.join("session.enc"), b"old").unwrap();
+
+        move_legacy_directory(&current).unwrap();
+        assert!(!current.join("session.enc").exists());
+        assert_eq!(std::fs::read(legacy.join("session.enc")).unwrap(), b"old");
+    }
+
     #[test]
     fn absolute_user_directory_takes_precedence_and_supports_non_ascii_paths() {
         let custom = std::env::temp_dir().join("Glösser data");
@@ -102,7 +174,7 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(dir, custom.join("Glosser"));
         #[cfg(not(windows))]
-        assert_eq!(dir, custom.join("twitch-miner"));
+        assert_eq!(dir, custom.join("glosser"));
     }
 
     #[test]
@@ -115,7 +187,7 @@ mod tests {
             #[cfg(windows)]
             assert_eq!(dir, home.join("AppData/Local/Glosser"));
             #[cfg(not(windows))]
-            assert_eq!(dir, home.join(".local/share/twitch-miner"));
+            assert_eq!(dir, home.join(".local/share/glosser"));
         }
     }
 }
