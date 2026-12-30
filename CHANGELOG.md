@@ -4,9 +4,15 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-30
+
+### Added
+
+- The **Completed** tab replaces the **Show completed** checkbox. It lists fully claimed campaigns, including those that have expired.
+
 ### Changed
 
-- **Campaigns** now lists the earliest deadlines first across games. **Linked** keeps the campaign you’re mining at the top. The **Completed** tab replaces the **Show completed** checkbox.
+- Campaigns are sorted by deadline across games. **Linked** keeps the campaign you’re mining first and sorts the rest from earliest to latest.
 - Desktop builds now skip pull requests that only update documentation or the README screenshot and video.
 
 ### Fixed
