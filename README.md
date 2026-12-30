@@ -14,9 +14,11 @@ Glosser mines Twitch Drops in the background without playing video. It selects *
 <details>
 <summary>Watch a 15-second dashboard tour with sample data</summary>
 
-<p align="center">
-  <img src="assets/glosser-tour.gif" width="900" alt="Glosser keeps mining Albion Online while you filter linked campaigns, inspect Black Desert rewards, sort channels by game, check claim history and open the Mode menu.">
-</p>
+https://github.com/user-attachments/assets/3a191da2-53bc-46f2-9fbd-4a1970a6e261
+
+Glosser keeps mining Albion Online while you filter linked campaigns, inspect Black Desert rewards, sort channels by game, check claim history and open the Mode menu.
+
+[Download the MP4](assets/glosser-tour.mp4?raw=true)
 
 </details>
 
