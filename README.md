@@ -3,13 +3,13 @@
   Glosser
 </h1>
 
-<p align="center">Track watch time and automatically claim Twitch Drops on macOS, Linux and Windows.</p>
+<p align="center"><strong>Twitch Drops Miner</strong> for macOS, Linux and Windows</p>
 
 <p align="center">
   <img src="assets/glosser.png" width="900" alt="Glosser showing the Winter chest for Albion Online at 65% (39 of 60 minutes), with campaigns on the left and rewards on the right">
 </p>
 
-Glosser finds eligible streams for your games and watches **one channel at a time**. Browse other campaigns without switching streams or losing sight of your current drop.
+Glosser mines Twitch Drops in the background without playing video. It selects **one eligible channel at a time** based on your game priorities and switches channels as needed. By default, it claims rewards as you earn them.
 
 Glosser is an independent app. It is not affiliated with or endorsed by Twitch.
 
@@ -45,7 +45,7 @@ If macOS reports malware or says the app is damaged, stop and check the download
 
 **Keep the return URL private.** It contains your access token. Paste it only into Glosser, clear your clipboard afterward and keep it out of screenshots and bug reports.
 
-## Start your first drop
+## Start mining Twitch Drops
 
 1. Open **Campaigns → Linked** and look for an active campaign. To link a game, switch to **All**, select its row and click **Link account** in the right panel. Finish linking in your browser, then press **Ctrl+R** (**⌘R** on macOS) to refresh your inventory.
 2. Choose how Glosser picks games.
@@ -55,11 +55,11 @@ If macOS reports malware or says the app is damaged, stop and check the download
 
 ## Use the live monitor
 
-Once Glosser finds a stream, the top of the window shows the channel, game, current drop, watch time and campaign deadline. Click the game name under the channel to return to the active campaign.
+The live monitor shows the active channel, game, current drop, watch time and campaign deadline. Click the game name under the channel to return to the active campaign.
 
-- **Campaigns** — Press **Ctrl+F** (**⌘F** on macOS) to search by game or drop. Use **↑** and **↓** to browse rows and inspect rewards on the right without switching streams.
-- **Channels** — Click **Channel**, **Game** or **Viewers** to sort, then click again to reverse the order. The channel you're watching stays first. Click **Switch** beside an eligible channel to watch it.
-- **Activity** — Review stream changes, reward claims and connection errors. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
+- **Campaigns** — Press **Ctrl+F** (**⌘F** on macOS) to search by game or drop. Use **↑** and **↓** to browse rows and inspect rewards on the right without interrupting mining.
+- **Channels** — Click **Channel**, **Game** or **Viewers** to sort, then click again to reverse the order. The active channel stays first. Click **Switch** to mine Drops on another eligible channel.
+- **Activity** — Review channel changes, reward claims and connection errors. Confirm claimed rewards in your [Twitch Drops inventory](https://www.twitch.tv/drops/inventory).
 - **History** — Search confirmed claims for the current account by game or reward.
 
 The status bar shows whether Glosser is connected to Twitch, how many channels are online and when your inventory last updated. Click **Inventory** to refresh. Select **Mode** to change and save the mining mode immediately, even while mining. With Settings open, **Draft mode** changes take effect when you click **Save & apply**.
@@ -68,7 +68,7 @@ The status bar shows whether Glosser is connected to Twitch, how many channels a
 
 Ranked games take precedence in every mode. Use **Up** and **Down** to put your favorites first.
 
-| Mode | What Glosser watches |
+| Mode | Mining order |
 | --- | --- |
 | **Priority only** | Only games you've added to the ranked list, in order of preference. |
 | **Ending soonest** | Ranked games first, then other linked games by campaign deadline. |
@@ -109,7 +109,7 @@ The Linux dashboard and CLI share a session. On Windows they share one when the 
 ## Troubleshooting
 
 - **Start mining is disabled.** Check the message under **Mining stopped**. Once inventory loads, make sure you have a linked game and add it to **Ranked games** if you use **Priority only**.
-- **No stream yet.** Check **Channels** for eligible live streams and **Activity** for connection or inventory errors. Use **Switch** to try another eligible channel.
+- **Waiting for eligible streams.** Check **Channels** for live channels that offer Drops and **Activity** for connection or inventory errors. Use **Switch** to try another eligible channel.
 - **A campaign is missing.** Clear the search, select **All**, enable **Show completed** and check **Settings → Exclusions**.
 - **Blank Linux window.** Update your Vulkan driver or try a Wayland session. On Debian 12 with software rendering over X11, Mesa 22.3 can leave the window blank. Mesa 25 from [Debian Backports](https://packages.debian.org/bookworm-backports/mesa-vulkan-drivers) rendered the dashboard in our tests. See the [GPUI issue](https://github.com/zed-industries/gpui/issues/192).
 
