@@ -4,6 +4,10 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Changed
+
+- Nix builds now require flakes and use a pinned Nixpkgs revision. Use `nix run .` to launch Glosser, `nix build` to build it and `nix develop` to enter the development shell.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

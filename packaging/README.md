@@ -1,6 +1,6 @@
 # Building Glosser
 
-Run commands from the repository root with stable Rust and Clippy installed. The desktop binary requires the `gpui-ui` feature. A plain `cargo run` starts the CLI.
+Run commands from the repository root. Install stable Rust and Clippy or use the [Nix development shell](#nixos-and-wsl). The desktop binary requires the `gpui-ui` feature. A plain `cargo run` starts the CLI.
 
 ```sh
 cargo run --locked --features gpui-ui --bin glosser
@@ -26,14 +26,17 @@ The release workflow builds on Debian 12. The x86_64 archive needs glibc 2.35 or
 
 ### NixOS and WSL
 
-With a recent nixpkgs channel available as `<nixpkgs>`, run the following commands to build and launch the Nix package.
+Glosser provides a flake for x86-64 and ARM64 Linux. The app and development shell share the Nixpkgs revision pinned in `flake.lock`.
 
-```sh
-nix-build
-./result/bin/glosser
-```
+| Command | What it does |
+| --- | --- |
+| `nix run .` | Build and launch Glosser. |
+| `nix build` | Build the package and link the executable at `./result/bin/glosser`. |
+| `nix develop` | Open a shell with Rust, Make, rustfmt, Clippy and the libraries used by GPUI. |
+| `nix develop --command make verify CARGO_FLAGS=--locked` | Run the tests and Clippy in the development shell. |
+| `nix flake check` | Validate the flake and build the package with its tests. |
 
-Use `nix-shell` for development. It provides Rust, Make, Clippy and the libraries used by GPUI. For example, run `nix-shell --run 'make verify CARGO_FLAGS=--locked'`.
+If your Nix installation has flakes disabled, add `--extra-experimental-features 'nix-command flakes'` after `nix`. For example, run `nix --extra-experimental-features 'nix-command flakes' run .`.
 
 The Linux GUI under WSL needs a display server such as WSLg and a Vulkan driver. Glosser prefers Wayland and switches to X11 when WSLg offers an older Wayland protocol. If no browser opens, use **Copy link** in Glosser and open the link in your Windows browser. To run Glosser as a Windows app, use the Windows ZIP or build it in Windows PowerShell.
 
