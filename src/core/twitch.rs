@@ -905,6 +905,11 @@ impl GqlTransport {
                         }
                     }
                 }
+                // Expired campaigns can still be listed when Twitch no longer
+                // serves their details. Live campaigns need the full checks.
+                Err(_) if summary["status"] == "EXPIRED" && gql::usable_summary(&summary) => {
+                    campaigns.insert(id, summary);
+                }
                 Err(err) => failure = Some(err),
             }
         }
@@ -962,7 +967,7 @@ impl GqlTransport {
         let mut inventory_data: HashMap<String, serde_json::Value> = HashMap::new();
         for campaign in ongoing_campaigns {
             if let Some(id) = campaign.get("id").and_then(|v| v.as_str()) {
-                inventory_data.insert(id.to_string(), campaign.clone());
+                inventory_data.insert(id.to_string(), campaign);
             }
         }
 
@@ -972,27 +977,36 @@ impl GqlTransport {
             .context("Missing campaign dashboard")?;
         let available_list = available_list.as_array().map(Vec::as_slice).unwrap_or_default();
 
-        let applicable_statuses = ["ACTIVE", "UPCOMING"];
-        let available_campaigns: HashMap<String, serde_json::Value> = available_list
-            .iter()
-            .filter_map(|c| {
-                let id = c.get("id").and_then(|v| v.as_str())?;
-                let status = c.get("status").and_then(|v| v.as_str())?;
-                if applicable_statuses.contains(&status) {
-                    Some((id.to_string(), c.clone()))
-                } else {
-                    None
+        let mut available_campaigns = HashMap::new();
+        for summary in available_list {
+            let Some(id) = summary["id"].as_str() else {
+                continue;
+            };
+            match summary["status"].as_str() {
+                Some("ACTIVE" | "UPCOMING") => {}
+                Some("EXPIRED") => {
+                    // The dashboard can mark an in-progress campaign expired early.
+                    // Keep its account progress and avoid refetching known details.
+                    if let Some(known) = inventory_data.get_mut(id) {
+                        known["status"] = summary["status"].clone();
+                        continue;
+                    }
+                    if gql::usable_campaign(summary) {
+                        inventory_data.insert(id.to_owned(), summary.clone());
+                        continue;
+                    }
                 }
-            })
-            .collect();
+                _ => continue,
+            }
+            available_campaigns.insert(id.to_owned(), summary.clone());
+        }
 
         // Fetch detailed data for each campaign in chunks
         debug!("Fetching campaign details");
-        let campaigns_vec: Vec<(String, serde_json::Value)> = available_campaigns.into_iter().collect();
-        let chunks: Vec<Vec<(String, serde_json::Value)>> = crate::utils::chunk(&campaigns_vec, 20);
-
+        let mut campaigns = available_campaigns.into_iter();
         let mut failure = None;
-        for chunk in chunks {
+        while campaigns.len() > 0 {
+            let chunk = campaigns.by_ref().take(20).collect();
             match self.fetch_campaigns(user_id, chunk).await {
                 Ok(chunk_data) => {
                     for (id, data) in chunk_data {

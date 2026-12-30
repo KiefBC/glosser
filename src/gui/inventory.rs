@@ -16,17 +16,27 @@ pub enum Filter {
     Linked,
     Upcoming,
     Expired,
+    Completed,
 }
 
 impl Filter {
-    pub const OPTIONS: [Self; 4] = [Self::All, Self::Linked, Self::Upcoming, Self::Expired];
+    pub const OPTIONS: [Self; 5] = [
+        Self::All,
+        Self::Linked,
+        Self::Upcoming,
+        Self::Expired,
+        Self::Completed,
+    ];
 
     fn matches(self, campaign: &Campaign) -> bool {
         match self {
-            Self::All => true,
-            Self::Linked => campaign.linked,
-            Self::Upcoming => campaign.status == "Upcoming",
+            Self::All => campaign.has_pending_drops(),
+            Self::Linked => {
+                campaign.linked && campaign.status != "Expired" && campaign.has_pending_drops()
+            }
+            Self::Upcoming => campaign.status == "Upcoming" && campaign.has_pending_drops(),
             Self::Expired => campaign.status == "Expired",
+            Self::Completed => campaign.is_completed(),
         }
     }
 
@@ -36,6 +46,7 @@ impl Filter {
             Self::Linked => "Linked",
             Self::Upcoming => "Upcoming",
             Self::Expired => "Expired",
+            Self::Completed => "Completed",
         }
     }
 }
@@ -46,7 +57,6 @@ pub struct Inventory {
     pub loading: bool,
     pub error: Option<&'static str>,
     filter: Filter,
-    show_completed: bool,
     pub selected: Option<String>,
     visible_indices: Vec<usize>,
     query: String,
@@ -57,12 +67,15 @@ pub struct Inventory {
 
 fn sort_campaigns(campaigns: &mut [Campaign]) {
     campaigns.sort_unstable_by(|a, b| {
-        a.game
-            .chars()
-            .flat_map(char::to_lowercase)
-            .cmp(b.game.chars().flat_map(char::to_lowercase))
-            .then_with(|| (a.status == "Expired").cmp(&(b.status == "Expired")))
+        (a.status == "Expired")
+            .cmp(&(b.status == "Expired"))
             .then_with(|| a.ends_at.cmp(&b.ends_at))
+            .then_with(|| {
+                a.game
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .cmp(b.game.chars().flat_map(char::to_lowercase))
+            })
             .then_with(|| a.id.cmp(&b.id))
     });
 }
@@ -122,11 +135,6 @@ impl Inventory {
         self.rebuild_visible();
     }
 
-    pub fn set_show_completed(&mut self, show: bool) {
-        self.show_completed = show;
-        self.rebuild_visible();
-    }
-
     pub fn snapshot(&self) -> Option<&Dashboard> {
         self.snapshot.as_ref()
     }
@@ -162,8 +170,49 @@ impl Inventory {
         self.filter
     }
 
-    pub fn show_completed(&self) -> bool {
-        self.show_completed
+    pub fn has_filters(&self) -> bool {
+        self.filter != Filter::All || !self.query.is_empty()
+    }
+
+    pub fn clear_filters(&mut self) {
+        self.query.clear();
+        self.change_filter(Filter::All);
+    }
+
+    pub fn reveal(&mut self, id: &str) {
+        let Some(campaign) = self
+            .snapshot()
+            .and_then(|s| s.campaigns.iter().find(|c| c.id == id))
+        else {
+            return;
+        };
+        let filter = if campaign.is_completed() {
+            Filter::Completed
+        } else if campaign.status == "Expired" {
+            Filter::Expired
+        } else {
+            Filter::All
+        };
+        self.query.clear();
+        self.selected = Some(id.to_owned());
+        self.change_filter(filter);
+    }
+
+    // The session header follows Linked regardless of the current tab or search.
+    pub fn linked_counts(&self) -> Option<(usize, usize)> {
+        let mut active = 0;
+        let mut upcoming = 0;
+        for campaign in &self.snapshot()?.campaigns {
+            if !Filter::Linked.matches(campaign) || self.excluded.contains(&campaign.game) {
+                continue;
+            }
+            if campaign.status == "Upcoming" {
+                upcoming += 1;
+            } else {
+                active += 1;
+            }
+        }
+        Some((active, upcoming))
     }
 
     pub fn visible(&self) -> impl ExactSizeIterator<Item = &Campaign> {
@@ -188,7 +237,6 @@ impl Inventory {
         if let Some(snapshot) = &self.snapshot {
             for (index, campaign) in snapshot.campaigns.iter().enumerate() {
                 if !self.excluded.contains(&campaign.game)
-                    && (self.show_completed || campaign.has_pending_drops())
                     && self.filter.matches(campaign)
                     && (self.query.is_empty()
                         || campaign.name.to_lowercase().contains(&self.query)
@@ -269,72 +317,79 @@ mod tests {
     }
 
     #[test]
-    fn campaigns_stay_grouped_by_game_then_deadline_across_refreshes_and_filters() {
+    fn campaigns_use_deadlines_across_games_then_case_insensitive_game_and_id() {
         let mut state = Inventory::default();
         let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-        let entry = |id: &str, game: &str, hours, status| Campaign {
+        let entry = |id: &str, game: &str, hours| Campaign {
             id: id.into(),
             starts_at: now,
             ends_at: now + chrono::Duration::hours(hours),
-            ..campaign(game, status)
+            ..campaign(game, "Active")
         };
         let mut data = Dashboard {
             campaigns: vec![
-                entry("late", "Rise Online World", 48, "Active"),
-                entry("other", "HITMAN", 72, "Active"),
-                entry("early", "rise online world", 12, "Upcoming"),
-                entry("first", "albion online", 96, "Active"),
-                entry("also", "Rise Online World", 12, "Active"),
+                entry("raiders", "ARC Raiders", 96),
+                entry("tarkov-b", "Escape from Tarkov", 21),
+                entry("hitman", "HITMAN", 96),
+                entry("tarkov-a", "escape from tarkov", 21),
             ],
             ..snapshot()
         };
         state.finish(Ok(data.clone()));
-        assert_eq!(ids(&state), ["first", "other", "also", "early", "late"]);
-        assert_eq!(state.selected.as_deref(), Some("first"));
-
         state.change_filter(Filter::Linked);
-        state.search("rise");
-        assert_eq!(ids(&state), ["also", "early", "late"]);
-        state.selected = Some("early".into());
-        assert!(state.tick(now));
-        assert_eq!(ids(&state), ["also", "early", "late"]);
+        assert_eq!(ids(&state), ["tarkov-a", "tarkov-b", "raiders", "hitman"]);
+        assert_eq!(state.selected.as_deref(), Some("tarkov-a"));
+
+        state.search("tarkov");
+        assert_eq!(ids(&state), ["tarkov-a", "tarkov-b"]);
+        state.selected = Some("tarkov-b".into());
+        state.clear_filters();
+        assert!(!state.has_filters());
         data.campaigns[0].ends_at = now + chrono::Duration::hours(1);
         data.campaigns.reverse();
         state.finish(Ok(data));
-        assert_eq!(ids(&state), ["late", "also", "early"]);
-        assert_eq!(state.selected.as_deref(), Some("early"));
+        assert_eq!(ids(&state), ["raiders", "tarkov-a", "tarkov-b", "hitman"]);
+        assert_eq!(state.selected.as_deref(), Some("tarkov-b"));
     }
 
     #[test]
-    fn expired_campaigns_stay_last_within_their_game_even_as_deadlines_pass() {
+    fn expired_campaigns_stay_last_across_games_and_drop_out_of_linked_on_tick() {
         let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-        let entry = |id: &str, status, hours| Campaign {
+        let entry = |id: &str, game: &str, status, hours| Campaign {
             id: id.into(),
             starts_at: now + chrono::Duration::hours(if status == "Upcoming" { 2 } else { -3 }),
             ends_at: now + chrono::Duration::hours(hours),
-            ..campaign("Rise Online World", status)
+            ..campaign(game, status)
         };
         let mut state = Inventory::default();
         state.finish(Ok(Dashboard {
             campaigns: vec![
-                entry("past", "Expired", -1),
-                entry("later", "Active", 4),
-                campaign("Warframe", "Active"),
-                entry("soon", "Active", 1),
-                entry("next", "Upcoming", 3),
+                entry("past", "Escape from Tarkov", "Expired", -1),
+                entry("later", "ARC Raiders", "Active", 4),
+                entry("warframe", "Warframe", "Active", 10),
+                entry("soon", "Escape from Tarkov", "Active", 1),
+                entry("next", "Rise Online World", "Upcoming", 3),
             ],
             ..snapshot()
         }));
-        assert_eq!(ids(&state), ["soon", "next", "later", "past", "Warframe"]);
+        assert_eq!(ids(&state), ["soon", "next", "later", "warframe", "past"]);
         assert_eq!(state.selected.as_deref(), Some("soon"));
 
         state.change_filter(Filter::Linked);
-        state.search("rise");
+        assert_eq!(ids(&state), ["soon", "next", "later", "warframe"]);
+        assert_eq!(state.linked_counts(), Some((3, 1)));
         assert!(state.tick(now + chrono::Duration::hours(1)));
-        assert_eq!(ids(&state), ["next", "later", "past", "soon"]);
-        assert_eq!(state.selected.as_deref(), Some("soon"));
+        assert_eq!(ids(&state), ["next", "later", "warframe"]);
+        assert_eq!(state.selected.as_deref(), Some("next"));
+        assert_eq!(state.linked_counts(), Some((2, 1)));
+
+        state.change_filter(Filter::All);
+        assert_eq!(ids(&state), ["next", "later", "warframe", "past", "soon"]);
+        assert_eq!(state.selected.as_deref(), Some("next"));
+
         state.change_filter(Filter::Expired);
         assert_eq!(ids(&state), ["past", "soon"]);
+        assert_eq!(state.selected.as_deref(), Some("past"));
     }
 
     #[test]
@@ -430,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn final_claim_hides_campaign_but_keeps_it_available_for_review() {
+    fn final_claim_moves_campaign_from_all_to_completed_tab() {
         let mut state = Inventory::default();
         let mut data = snapshot();
         data.campaigns[1].drops[0].claimable = true;
@@ -440,16 +495,76 @@ mod tests {
         });
         state.finish(Ok(data.clone()));
         state.selected = Some("B".into());
+        assert_eq!(state.linked_counts(), Some((1, 1)));
         data.campaigns[1].drops[0].claimed = true;
+        data.campaigns[1].drops[0].claimable = false;
         state.finish(Ok(data));
         assert_eq!(state.selected.as_deref(), Some("A"));
         state.search("B Invitational");
         assert_eq!(state.visible().count(), 0);
-        state.set_show_completed(true);
+        state.change_filter(Filter::Completed);
+        assert_eq!(ids(&state), ["B"]);
         assert_eq!(state.selected.as_deref(), Some("B"));
-        assert_eq!(state.visible().count(), 1);
-        state.set_show_completed(false);
+        assert_eq!(state.linked_counts(), Some((0, 1)));
+        state.change_filter(Filter::All);
         assert!(state.selected.is_none());
+    }
+
+    #[test]
+    fn expired_includes_unlinked_completed_and_empty_campaigns_with_search_and_exclusions() {
+        let mut past = campaign("Past", "Expired");
+        past.linked = false;
+        let mut done = campaign("Done", "Expired");
+        done.drops[0].claimed = true;
+        let mut empty = campaign("Empty", "Expired");
+        empty.drops.clear();
+        let mut data = snapshot();
+        data.campaigns.extend([past, done, empty]);
+
+        let mut state = Inventory::default();
+        state.finish(Ok(data));
+        state.change_filter(Filter::Expired);
+        assert_eq!(ids(&state), ["Done", "Empty", "Past"]);
+        state.search("empty");
+        assert_eq!(ids(&state), ["Empty"]);
+        state.set_exclusions(&["Empty".into()].into());
+        assert!(state.selected.is_none());
+        state.search("");
+        assert_eq!(ids(&state), ["Done", "Past"]);
+        state.change_filter(Filter::Completed);
+        assert_eq!(ids(&state), ["Done"]);
+    }
+
+    #[test]
+    fn completed_requires_a_claim_and_no_pending_or_claimable_drops() {
+        let mut data = snapshot();
+        let mut done = campaign("Done", "Active");
+        done.linked = false;
+        done.drops[0].claimed = true;
+        let mut ready = campaign("Ready", "Active");
+        ready.drops[0].claimed = true;
+        ready.drops.push(Reward {
+            id: "ready".into(),
+            required: 0,
+            claimable: true,
+            ..reward()
+        });
+        let mut unknown = campaign("Unknown", "Active");
+        unknown.drops[0].required = 0;
+        let mut empty = campaign("Empty", "Active");
+        empty.drops.clear();
+        data.campaigns.extend([done, ready, unknown, empty]);
+
+        let mut state = Inventory::default();
+        state.finish(Ok(data));
+        state.change_filter(Filter::Linked);
+        assert_eq!(ids(&state), ["A", "B", "Ready"]);
+        state.change_filter(Filter::Completed);
+        assert_eq!(ids(&state), ["Done"]);
+        state.search("missing");
+        assert!(state.selected.is_none());
+        state.clear_filters();
+        assert_eq!(ids(&state), ["A", "B", "Ready"]);
     }
 
     #[test]
@@ -471,7 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_is_independent_of_timing_and_reselects_after_unlinking() {
+    fn linked_keeps_upcoming_excludes_expired_and_reselects_after_unlinking() {
         let mut state = Inventory::default();
         let mut data = snapshot();
         data.campaigns.push(campaign("C", "Expired"));
@@ -482,18 +597,17 @@ mod tests {
             });
         }
         state.finish(Ok(data.clone()));
-        let games = |state: &Inventory| state.visible().map(|c| c.game.clone()).collect::<Vec<_>>();
-        assert_eq!(games(&state), ["A", "B", "C", "D", "E"]);
+        assert_eq!(ids(&state), ["A", "B", "D", "C", "E"]);
         state.change_filter(Filter::Linked);
-        assert_eq!(games(&state), ["A", "B", "C"]);
+        assert_eq!(ids(&state), ["A", "B"]);
         state.selected = Some("B".into());
         data.campaigns[1].linked = false;
         state.finish(Ok(data));
         assert_eq!(state.selected.as_deref(), Some("A"));
         state.change_filter(Filter::Upcoming);
-        assert_eq!(games(&state), ["A", "D"]);
+        assert_eq!(ids(&state), ["A", "D"]);
         state.change_filter(Filter::Expired);
-        assert_eq!(games(&state), ["C", "E"]);
+        assert_eq!(ids(&state), ["C", "E"]);
     }
 
     #[test]
@@ -502,6 +616,7 @@ mod tests {
         state.finish(Ok(snapshot()));
         state.selected = Some("B".into());
         state.set_exclusions(&["B".into()].into());
+        assert_eq!(state.linked_counts(), Some((0, 1)));
         assert_eq!(state.selected.as_deref(), Some("A"));
         state.change_filter(Filter::Linked);
         state.search("B Invitational");

@@ -61,15 +61,19 @@ fn valid_dates(item: &Value) -> bool {
     })
 }
 
-fn usable_campaign(c: &Value) -> bool {
+pub(super) fn usable_summary(c: &Value) -> bool {
     c["id"].is_string()
         && c["status"].is_string()
         && crate::utils::Game::from_json(&c["game"]).is_some()
+        && valid_dates(c)
+}
+
+pub(super) fn usable_campaign(c: &Value) -> bool {
+    usable_summary(c)
         && c["self"]["isAccountConnected"].is_boolean()
         && c["allow"]
             .get("channels")
             .is_some_and(|v| v.is_null() || v.is_array())
-        && valid_dates(c)
         && c["timeBasedDrops"].as_array().is_some_and(|drops| {
             drops.iter().all(|drop| {
                 drop["id"].is_string()

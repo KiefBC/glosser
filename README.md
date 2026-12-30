@@ -64,6 +64,8 @@ If macOS reports malware or says the app is damaged, stop and check the download
    - To let Glosser choose, leave **Ranked games** empty and choose **Mode → Ending soonest** in the status bar.
 3. Click **Start mining** at the top right of the live monitor.
 
+**Linked** shows active and upcoming campaigns with drops left to collect, sorted by the earliest deadline across games. **Expired** includes every ended campaign Twitch returns, including games you haven’t linked. **Completed** shows campaigns you’ve finished, even after they expire.
+
 ## Use the live monitor
 
 The live monitor shows the active channel, game, current drop, watch time and campaign deadline. Click the game name under the channel to return to the active campaign.
@@ -121,7 +123,7 @@ The Linux dashboard and CLI share a session. On Windows they share one when the 
 
 - **Start mining is disabled.** Check the message under **Mining stopped**. Once inventory loads, make sure you have a linked game and add it to **Ranked games** if you use **Priority only**.
 - **Waiting for eligible streams.** Check **Channels** for live channels that offer Drops and **Activity** for connection or inventory errors. Use **Switch** to try another eligible channel.
-- **A campaign is missing.** Clear the search, select **All**, enable **Show completed** and check **Settings → Exclusions**.
+- **A campaign is missing.** Clear the search and check **All**, **Expired** or **Completed**. Games in **Settings → Exclusions** are hidden from all five campaign tabs.
 - **Blank Linux window.** Update your Vulkan driver or try a Wayland session. On Debian 12 with software rendering over X11, Mesa 22.3 can leave the window blank. Mesa 25 from [Debian Backports](https://packages.debian.org/bookworm-backports/mesa-vulkan-drivers) rendered the dashboard in our tests. See the [GPUI issue](https://github.com/zed-industries/gpui/issues/192).
 
 If you're still stuck, open an issue on GitHub with your operating system and version, the Glosser version and the steps that led to the problem. Leave out sign-in URLs, cookies and access tokens.

@@ -520,6 +520,84 @@ async fn refresh_merges_concurrent_progress_without_losing_fresh_metadata() {
 }
 
 #[tokio::test]
+async fn unavailable_details_only_fall_back_to_displayable_expired_summaries() {
+    let unavailable = json!({"errors":[{"message":"not found"}]});
+    let server = fixed(json!([unavailable, unavailable, unavailable])).await;
+    let expired = json!({
+        "id":"past", "status":"EXPIRED", "name":"Winter",
+        "game":{"id":"42", "displayName":"Example"},
+        "startAt":"2026-01-01T00:00:00Z", "endAt":"2026-01-02T00:00:00Z"
+    });
+    let mut active = expired.clone();
+    active["id"] = json!("live");
+    active["status"] = json!("ACTIVE");
+    let result = client(&server)
+        .fetch_campaigns(vec![
+            ("past".into(), expired.clone()),
+            ("live".into(), active),
+            (
+                "missing".into(),
+                json!({"id":"missing", "status":"EXPIRED"}),
+            ),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result["past"], expired);
+}
+
+#[tokio::test]
+async fn refresh_keeps_expired_campaigns_from_inventory_and_dashboard() {
+    let server = MockServer::start().await;
+    let mut started = drop_tests::campaign_data();
+    started["timeBasedDrops"][0]["self"]["isClaimed"] = json!(true);
+    let mut unlinked = drop_tests::campaign_data();
+    unlinked["id"] = json!("unlinked");
+    unlinked["status"] = json!("EXPIRED");
+    unlinked["self"]["isAccountConnected"] = json!(false);
+    unlinked["timeBasedDrops"][0]["id"] = json!("unlinked-drop");
+    let dashboard = json!([
+        {"id":"campaign", "status":"EXPIRED"},
+        {"id":"unlinked", "status":"EXPIRED"},
+        {"id":"other", "status":"DISABLED"}
+    ]);
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            let ops = req.body_json::<Vec<Value>>().unwrap();
+            let data = match ops[0]["operationName"].as_str() {
+                Some("Inventory") => json!({"currentUser":{"inventory":{
+                    "dropCampaignsInProgress":[started], "gameEventDrops":[]
+                }}}),
+                Some("ViewerDropsDashboard") => json!({"currentUser":{"dropCampaigns":dashboard}}),
+                Some("DropCampaignDetails") => {
+                    assert_eq!(ops.len(), 1);
+                    assert_eq!(ops[0]["variables"]["dropID"], "unlinked");
+                    json!({"user":{"dropCampaign":unlinked}})
+                }
+                _ => return ResponseTemplate::new(400),
+            };
+            ResponseTemplate::new(200).set_body_json(json!([{"data":data}]))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let twitch = Arc::new(Mutex::new(client(&server).linked_only()));
+    twitch.lock().await.set_self_arc(twitch.clone()).await;
+    TwitchClient::refresh_inventory(&twitch).await.unwrap();
+    let mut c = twitch.lock().await;
+    assert_eq!(c.campaign_catalog().count(), 2);
+    assert!(c.campaign_catalog().all(|campaign| !campaign.valid));
+    assert_eq!(c.campaigns["campaign"].claimed_drops(), 1);
+    assert!(!c.campaigns.contains_key("unlinked"));
+    assert!(!c.drops.contains_key("unlinked-drop"));
+    c.update_wanted_games();
+    assert!(c.wanted_games.is_empty());
+    TwitchClient::stop_maintenance(c.mnt_task.take().unwrap()).await;
+    c.clear_inventory();
+    c.self_arc.write().await.take();
+}
+
+#[tokio::test]
 async fn refresh_shares_claim_history_but_respects_explicit_drop_state() {
     let server = MockServer::start().await;
     let campaigns = ["a", "b"].map(|id| {
