@@ -6,6 +6,11 @@ use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
 const LIMIT: Duration = Duration::from_secs(2);
 
+async fn release(twitch: &Client) {
+    let shutdown = twitch.lock().await.shutdown();
+    shutdown.await.unwrap();
+}
+
 fn worker() -> (Miner, mpsc::Receiver<Command>, oneshot::Receiver<()>) {
     let (reload, commands) = mpsc::channel(1);
     let (stop, cancel) = oneshot::channel();
@@ -611,6 +616,24 @@ async fn repeated_close_waits_for_worker_completion_even_if_stop_is_underway() {
     miner.apply(&mut inventory, Event::Finished(Ok(())));
     assert!(miner.request_close());
     assert!(Miner::Failed("offline").request_close());
+}
+
+#[tokio::test]
+async fn shutdown_finishes_delayed_channel_checks_before_releasing_the_worker() {
+    let twitch = watching().await;
+    let check = {
+        let channel = twitch.lock().await.channels[&7].clone();
+        let mut channel = channel.lock().await;
+        channel.check_online(&twitch);
+        channel.pending_stream_up.as_ref().unwrap().abort_handle()
+    };
+    assert!(!check.is_finished());
+
+    timeout(LIMIT, release(&twitch)).await.unwrap();
+
+    assert!(check.is_finished());
+    assert_eq!(*twitch.lock().await.watching_channel.read(), None);
+    assert_eq!(Arc::strong_count(&twitch), 1);
 }
 
 #[test]

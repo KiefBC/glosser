@@ -95,7 +95,9 @@ Keep your computer awake and online. Click the crossed-out eye beside **Settings
 - **Windows** — Click the Glosser tray icon to restore the dashboard. Right-click it for the menu.
 - **Linux** — Restore the minimized dashboard from the taskbar or window switcher. Desktops with a StatusNotifier tray also show the Glosser menu.
 
-Closing the window normally stops mining. To keep an active session running when you close the window or press **Ctrl+W** (**⌘W** on macOS), enable **Settings → General → Keep mining when the window closes** and click **Save & apply**. **Quit Glosser** and **Ctrl+Q** (**⌘Q** on macOS) always stop mining and exit.
+By default, closing the window stops mining. Glosser cancels the current watch request, closes its Twitch connections and waits for the miner to finish before exiting. Closing Glosser keeps your saved sign-in intact. When you reopen it, Glosser loads your progress from Twitch. Click **Start mining** to resume.
+
+To keep an active session running when you close the window or press **Ctrl+W** (**⌘W** on macOS), enable **Settings → General → Keep mining when the window closes** and click **Save & apply**. **Quit Glosser** and **Ctrl+Q** (**⌘Q** on macOS) always stop mining and exit.
 
 Use **Send test notification** in **Settings → General** to check alerts. Linux notifications require a desktop notification service. Windows registers Glosser for notifications under your user account on first use. On macOS, allow notifications from Script Editor.
 

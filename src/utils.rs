@@ -406,6 +406,24 @@ where
     }
 }
 
+/// Register before starting the miner so an interrupt can also cancel sign-in.
+pub fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = bool>> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        Ok(async move {
+            tokio::select! {
+                event = interrupt.recv() => event.is_some(),
+                event = terminate.recv() => event.is_some(),
+            }
+        })
+    }
+    #[cfg(not(unix))]
+    Ok(async { tokio::signal::ctrl_c().await.is_ok() })
+}
+
 pub(crate) fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let temp = path.with_file_name(format!(".glosser-{}.tmp", create_nonce(CHARS_HEX_LOWER, 32)));
