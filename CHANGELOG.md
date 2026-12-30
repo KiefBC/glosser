@@ -8,6 +8,10 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 - Nix builds now require flakes and use a pinned Nixpkgs revision. Use `nix run .` to launch Glosser, `nix build` to build it and `nix develop` to enter the development shell.
 
+### Fixed
+
+- Glosser now waits for pending channel checks to stop before ending a mining session. The command-line miner also shuts down cleanly on Ctrl+C, as well as SIGTERM on Linux and macOS.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

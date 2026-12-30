@@ -181,56 +181,26 @@ async fn run(
     client.gql_limiter.spawn_reset_task();
     let pool = client.websocket.clone();
     let changes = client.subscribe_updates();
+    let claims = client.subscribe_claims();
     let twitch = Arc::new(Mutex::new(client));
     twitch.lock().await.set_self_arc(twitch.clone()).await;
     pool.lock().await.set_twitch_client(twitch.clone());
-    let result = drive(&twitch, commands, cancel, changes, events).await;
-    release(&twitch).await;
-    result
-}
-
-async fn drive(
-    twitch: &Client,
-    commands: mpsc::Receiver<Command>,
-    cancel: oneshot::Receiver<()>,
-    changes: watch::Receiver<InventoryStatus>,
-    events: &mpsc::Sender<Event>,
-) -> Outcome {
-    let claims = twitch.lock().await.subscribe_claims();
-    let run = TwitchClient::run(twitch);
-    tokio::pin!(run);
-    tokio::select! {
-        biased;
-        _ = cancel => {},
-        result = &mut run => return result.map_err(|_| "Mining stopped. Check Twitch connectivity and try again."),
-        _ = observe(twitch, commands, changes, claims, events) => {},
-    }
-    timeout(Duration::from_secs(4), async {
-        let ((), result) = tokio::join!(biased; async { twitch.lock().await.close() }, &mut run);
-        result
-    })
-    .await
-    .map_err(|_| "Mining stopped after a shutdown timeout.")?
-    .map_err(|_| "Mining stopped with a connection error.")
-}
-
-async fn release(twitch: &Client) {
-    let (pool, maintenance) = {
-        let mut client = twitch.lock().await;
-        client.stop_watching();
-        client.self_arc.write().await.take();
-        client.channels.clear();
-        client.clear_inventory();
-        (client.websocket.clone(), client.mnt_task.take())
+    let stop = async {
+        tokio::select! {
+            biased;
+            _ = cancel => {},
+            _ = observe(&twitch, commands, changes, claims, events) => {},
+        }
     };
-    if let Some(task) = maintenance {
-        task.abort();
-        let _ = task.await;
-    }
-    let _ = timeout(Duration::from_secs(3), async {
-        pool.lock().await.stop(true).await
-    })
-    .await;
+    TwitchClient::run_until(&twitch, stop)
+        .await
+        .map_err(|error| {
+            if error.is::<tokio::time::error::Elapsed>() {
+                "Mining stopped after a shutdown timeout."
+            } else {
+                "Mining stopped. Check Twitch connectivity and try again."
+            }
+        })
 }
 
 async fn observe(

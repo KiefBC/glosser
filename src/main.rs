@@ -227,10 +227,16 @@ async fn cmd_channels(cookies_path: PathBuf, limit: usize) -> Result<()> {
 async fn cmd_run(cookies_path: PathBuf) -> Result<()> {
     info!("Starting Glosser");
 
+    let signal = twitch_miner::utils::shutdown_signal()?;
+    let stop = async {
+        if !signal.await {
+            error!("Terminal interrupt listener stopped. Stopping mining.");
+        }
+    };
     let twitch = make_client(cookies_path).await?;
 
     info!("Starting TwitchClient run loop...");
-    if let Err(e) = core::twitch::TwitchClient::run(&twitch).await {
+    if let Err(e) = core::twitch::TwitchClient::run_until(&twitch, stop).await {
         error!("TwitchClient run error: {}", e);
     }
 

@@ -4,6 +4,7 @@ use futures::{stream, StreamExt};
 use reqwest::{Client, cookie::Jar, StatusCode};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -1584,9 +1585,10 @@ impl TwitchClient {
         Ok(())
     }
 
-    /// Close the application
+    /// Request exit and clear the current channel immediately.
     pub fn close(&self) {
         self.change_state(State::Exit);
+        self.stop_watching();
     }
 
     /// Prevent closing (for GUI)
@@ -1867,15 +1869,31 @@ impl TwitchClient {
         )
     }
 
-    /// Main run loop
+    /// Run until the client is closed or mining fails.
     pub async fn run(twitch: &Arc<tokio::sync::Mutex<Self>>) -> Result<()> {
-        let pool = twitch.lock().await.websocket.clone();
-        let result = async {
-            twitch.lock().await.initialize().await?;
-            Self::run_states(twitch).await
-        }
-        .await;
-        pool.lock().await.stop(true).await?;
+        Self::run_until(twitch, std::future::pending()).await
+    }
+
+    /// Cancel in-flight work before waiting for the client lock. In particular,
+    /// initialization can hold it while waiting for the browser to sign in.
+    pub async fn run_until(
+        twitch: &Arc<tokio::sync::Mutex<Self>>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<()> {
+        let result = tokio::select! {
+            biased;
+            () = stop => Ok(()),
+            result = async {
+                twitch.lock().await.initialize().await?;
+                Self::run_states(twitch).await
+            } => result,
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let shutdown = twitch.lock().await.shutdown();
+            shutdown.await
+        })
+        .await
+        .context("Mining shutdown timed out")??;
         result
     }
 
@@ -1909,7 +1927,7 @@ impl TwitchClient {
 
     async fn run_states(twitch: &Arc<tokio::sync::Mutex<Self>>) -> Result<()> {
         loop {
-            let mut client = twitch.lock().await;
+            let client = twitch.lock().await;
             let signal = Arc::clone(&client.state_change);
             let changed = signal.notified();
             match client.state() {
@@ -1947,15 +1965,7 @@ impl TwitchClient {
                         }
                     }
                 }
-                State::Exit => {
-                    client.stop_watching();
-                    let task = client.mnt_task.take();
-                    drop(client);
-                    if let Some(task) = task {
-                        Self::stop_maintenance(task).await;
-                    }
-                    return Ok(());
-                }
+                State::Exit => return Ok(()),
                 _ => {
                     drop(client);
                     Self::advance_to_wait(twitch).await?;
@@ -2914,29 +2924,36 @@ impl TwitchClient {
         Ok(())
     }
 
-    /// Shutdown and cleanup
-    pub async fn shutdown(&mut self) -> Result<()> {
+    /// Detach the session under the client lock, then wait for its tasks
+    /// without holding the lock they use to report updates.
+    pub fn shutdown(&mut self) -> impl Future<Output = Result<()>> + 'static {
         info!("Shutting down Twitch client");
-        self.websocket.lock().await.stop(true).await?;
-
-        // Save cookies from tracking store
-        let cookie_storage = crate::core::cookies::CookieStorage::new(self.cookies_path.clone());
-        match cookie_storage.save_from_tracking_store(&self.cookie_store) {
-            Ok(()) => {
-                info!("Saved cookies to {:?}", self.cookies_path);
-            }
-            Err(e) => {
-                warn!("Failed to save cookies: {}", e);
-            }
-        }
-
-        // Clear session
+        self.close();
+        let maintenance = self.mnt_task.take();
+        let channels = std::mem::take(&mut self.channels);
+        let pool = self.websocket.clone();
+        let self_arc = self.self_arc.clone();
+        self.clear_inventory();
         self.session = None;
-
-        // Clear auth state
         self.auth_state.write().clear();
+        let saved = self.save(false);
 
-        Ok(())
+        async move {
+            self_arc.write().await.take();
+            if let Some(task) = maintenance {
+                Self::stop_maintenance(task).await;
+            }
+            // Stop event handlers before draining their delayed stream checks.
+            let stopped = pool.lock().await.stop(true).await;
+            for channel in channels.into_values() {
+                let pending = channel.lock().await.pending_stream_up.take();
+                if let Some(task) = pending {
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+            stopped.and(saved)
+        }
     }
 }
 
@@ -3034,6 +3051,21 @@ mod watch_tests {
         })
         .await
         .expect("idle held the client while waiting to be woken");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_has_a_deadline_even_if_cleanup_cannot_take_a_lock() {
+        let twitch = client(State::Idle);
+        let pool = twitch.lock().await.websocket.clone();
+        let _busy = pool.lock().await;
+        let result = timeout(
+            Duration::from_secs(5),
+            TwitchClient::run_until(&twitch, std::future::ready(())),
+        )
+        .await
+        .expect("shutdown waited indefinitely for the pool");
+        assert!(result.unwrap_err().is::<tokio::time::error::Elapsed>());
+        assert_eq!(twitch.lock().await.state(), State::Exit);
     }
 
     #[tokio::test]
@@ -3163,25 +3195,32 @@ mod watch_tests {
         })
         .await
         .expect("watch held the client or channel across a request");
-        assert_eq!(twitch.lock().await.state(), State::Exit);
+        let client = twitch.lock().await;
+        assert_eq!(client.state(), State::Exit);
+        assert_eq!(*client.watching_channel.read(), None);
     }
 
     #[tokio::test]
-    async fn maintenance_releases_client_while_sleeping() {
+    async fn sleeping_maintenance_releases_the_client_and_stops_on_shutdown() {
         let twitch = client(State::Idle);
         let task = {
             let mut client = twitch.lock().await;
             client.set_self_arc(Arc::clone(&twitch)).await;
             client.start_maintenance_task().await;
-            client.mnt_task.take().unwrap()
+            client.mnt_task.as_ref().unwrap().abort_handle()
         };
         tokio::task::yield_now().await;
-        let available = twitch.try_lock().is_ok();
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
-        let client = twitch.lock().await;
-        client.self_arc.write().await.take();
-        assert!(available, "maintenance kept the client locked during sleep");
+        assert!(!task.is_finished());
+        let shutdown = twitch
+            .try_lock()
+            .expect("maintenance kept the client locked during sleep")
+            .shutdown();
+        timeout(Duration::from_secs(2), shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(task.is_finished());
+        assert_eq!(Arc::strong_count(&twitch), 1);
     }
 }
 

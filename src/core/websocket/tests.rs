@@ -433,6 +433,64 @@ async fn run_stops_pool_on_exit() {
 }
 
 #[tokio::test]
+async fn shutdown_interrupts_an_active_watch_and_closes_the_socket() {
+    use crate::constants::State;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    let (listener, twitch, pool) = fixture().await;
+    let server = MockServer::start().await;
+    let watching = Arc::new(Notify::new());
+    let requested = watching.clone();
+    let stalled = ResponseTemplate::new(200).set_delay(Duration::from_secs(30));
+    // Keep the initial inventory request from replacing the live test channel.
+    Mock::given(method("POST"))
+        .respond_with(stalled.clone())
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(move |_: &wiremock::Request| {
+            requested.notify_one();
+            stalled.clone()
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let channel = crate::core::twitch::drop_tests::watching(&twitch).await;
+    channel.stream.unwrap().write().stream_url = Some(server.uri());
+    {
+        let mut client = twitch.lock().await;
+        client.set_self_arc(twitch.clone()).await;
+        client.auth_state.write().device_id = Some("test".into());
+        client.gql_endpoint = server.uri();
+        client.session = Some(reqwest::Client::builder().no_proxy().build().unwrap());
+    }
+    let stop = Notify::new();
+    let controls = async {
+        let mut peer = accept(&listener).await;
+        subscription(&mut peer, "LISTEN").await;
+        twitch.lock().await.change_state(State::Restart);
+        watching.notified().await;
+        assert_eq!(*twitch.lock().await.watching_channel.read(), Some(7));
+        stop.notify_one();
+        assert!(matches!(peer.next().await, Some(Ok(Message::Close(_)))));
+    };
+    let (result, ()) = timeout(LIMIT, async {
+        tokio::join!(TwitchClient::run_until(&twitch, stop.notified()), controls)
+    })
+    .await
+    .expect("shutdown waited for the stalled playlist");
+    result.unwrap();
+    assert!(!pool.lock().await.is_running());
+    let client = twitch.lock().await;
+    assert_eq!(client.state(), State::Exit);
+    assert_eq!(*client.watching_channel.read(), None);
+    assert!(client.channels.is_empty() && client.inventory.is_empty());
+    assert!(client.session.is_none());
+    assert!(!client.auth_state.read().is_logged_in());
+    assert!(client.self_arc.read().await.is_none());
+}
+
+#[tokio::test]
 async fn run_rejects_empty_access_token_before_starting_sockets() {
     let (_listener, twitch, pool) = fixture().await;
     {

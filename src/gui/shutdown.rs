@@ -5,20 +5,11 @@ fn listen() -> std::io::Result<(Runtime, JoinHandle<bool>)> {
         .worker_threads(1)
         .enable_all()
         .build()?;
-    let (mut interrupt, mut terminate) = {
-        use tokio::signal::unix::{signal, SignalKind};
+    let signal = {
         let _guard = runtime.enter();
-        (
-            signal(SignalKind::interrupt())?,
-            signal(SignalKind::terminate())?,
-        )
+        twitch_miner::utils::shutdown_signal()?
     };
-    let task = runtime.spawn(async move {
-        tokio::select! {
-            event = interrupt.recv() => event.is_some(),
-            event = terminate.recv() => event.is_some(),
-        }
-    });
+    let task = runtime.spawn(signal);
     Ok((runtime, task))
 }
 
