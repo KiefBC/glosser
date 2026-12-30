@@ -4,6 +4,10 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop builds now skip pull requests that only update documentation or the README screenshot and video.
+
 ## [1.0.0] - 2026-12-30
 
 ### Added

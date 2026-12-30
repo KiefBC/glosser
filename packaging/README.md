@@ -62,6 +62,8 @@ The build creates `target/release/Glosser.app`, verifies its ad hoc signature an
 
 ## Releasing
 
+Pull requests that only change Markdown files, files under `docs/`, or the README screenshot and video skip desktop builds. Any other change in the same pull request triggers the full workflow. Manual runs and release tags always run the full build.
+
 1. Set the SemVer version in `Cargo.toml`, update `Cargo.lock` and move the release notes from **Unreleased** in [the changelog](../CHANGELOG.md) into a dated section.
 2. Run [Desktop builds](../.github/workflows/desktop.yml) with **Run workflow** for a rehearsal. Pull requests and manual runs only produce workflow artifacts. The Linux jobs install the Debian package, compare it to the tarball, verify that the dashboard renders and quit it with Ctrl+Q.
 3. Once the release commit is ready, push a tag matching the package version, such as `v0.2.0` for version `0.2.0`. After all builds pass, the workflow creates a **draft** GitHub release with the two Mac ZIPs, Windows ZIP, Linux tarball, Debian package and `SHA256SUMS`.
