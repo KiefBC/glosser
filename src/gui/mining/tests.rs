@@ -24,6 +24,79 @@ fn worker() -> (Miner, mpsc::Receiver<Command>, oneshot::Receiver<()>) {
     )
 }
 
+#[test]
+fn linked_pins_only_the_mined_campaign_and_restores_deadlines_on_switch_or_stop() {
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let campaign = |id: &str, game: &str, hours| model::Campaign {
+        id: id.into(),
+        game: game.into(),
+        name: id.into(),
+        status: "Active".into(),
+        linked: true,
+        cover: None,
+        link_url: String::new(),
+        starts_at: now,
+        ends_at: now + chrono::Duration::hours(hours),
+        drops: vec![Reward {
+            required: 30,
+            ..Default::default()
+        }],
+    };
+    let data = Dashboard {
+        campaigns: vec![
+            campaign("early", "ARC Raiders", 1),
+            campaign("sibling", "Escape from Tarkov", 2),
+            campaign("live", "Escape from Tarkov", 5),
+        ],
+        history: Default::default(),
+        updated_at: String::new(),
+    };
+    let update = |id: Option<&str>, inventory| {
+        Event::Changed(Update {
+            current: id.map(|id| {
+                Box::new(NowMining {
+                    campaign_id: id.into(),
+                    game: "Escape from Tarkov".into(),
+                    channel: "channel".into(),
+                    reward: Reward::default(),
+                })
+            }),
+            inventory,
+            channels: vec![],
+            status: String::new(),
+            failed: false,
+            refreshing: false,
+        })
+    };
+    fn ids(inventory: &Inventory) -> Vec<&str> {
+        inventory.visible().map(|c| c.id.as_str()).collect()
+    }
+    let (mut miner, _commands, _cancel) = worker();
+    let mut inventory = Inventory::default();
+    inventory.change_filter(Filter::Linked);
+    miner.apply(&mut inventory, update(Some("live"), Some(data.clone())));
+    assert_eq!(ids(&inventory), ["live", "early", "sibling"]);
+
+    inventory.selected = Some("early".into());
+    miner.apply(&mut inventory, update(Some("sibling"), None));
+    assert_eq!(ids(&inventory), ["sibling", "early", "live"]);
+    assert_eq!(inventory.selected.as_deref(), Some("early"));
+    inventory.change_filter(Filter::All);
+    assert_eq!(ids(&inventory), ["early", "sibling", "live"]);
+    inventory.change_filter(Filter::Linked);
+    inventory.search("raiders");
+    assert_eq!(ids(&inventory), ["early"]);
+    inventory.search("");
+    assert_eq!(ids(&inventory), ["sibling", "early", "live"]);
+
+    miner.apply(&mut inventory, update(None, None));
+    assert_eq!(ids(&inventory), ["early", "sibling", "live"]);
+    miner.apply(&mut inventory, update(Some("live"), Some(data)));
+    assert_eq!(ids(&inventory), ["live", "early", "sibling"]);
+    miner.apply(&mut inventory, Event::Finished(Ok(())));
+    assert_eq!(ids(&inventory), ["early", "sibling", "live"]);
+}
+
 async fn watching() -> Client {
     let twitch = Arc::new(Mutex::new(TwitchClient::new("".into(), Settings::load())));
     twitch.lock().await.settings.write().set_auto_claim(true);

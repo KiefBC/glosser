@@ -64,7 +64,7 @@ If macOS reports malware or says the app is damaged, stop and check the download
    - To let Glosser choose, leave **Ranked games** empty and choose **Mode → Ending soonest** in the status bar.
 3. Click **Start mining** at the top right of the live monitor.
 
-**Linked** shows active and upcoming campaigns with drops left to collect, sorted by the earliest deadline across games. **Expired** includes every ended campaign Twitch returns, including games you haven’t linked. **Completed** shows campaigns you’ve finished, even after they expire.
+**Linked** shows active and upcoming campaigns with drops left to collect. The campaign you’re mining stays first, followed by the remaining campaigns in order of earliest deadline. **Expired** includes every ended campaign Twitch returns, including games you haven’t linked. **Completed** shows campaigns you’ve finished, even after they expire.
 
 ## Use the live monitor
 

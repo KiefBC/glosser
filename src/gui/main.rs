@@ -197,6 +197,7 @@ impl Glosser {
         }
         if !self.miner.can_start(&self.inventory) {
             self.miner.stop();
+            self.inventory.update_mining(None, None);
             cx.notify();
             return;
         }

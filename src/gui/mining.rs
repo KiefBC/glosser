@@ -497,9 +497,10 @@ impl Miner {
                 };
                 *current = update.current;
                 *status = update.status;
-                if let Some(snapshot) = update.inventory {
-                    inventory.finish(Ok(snapshot));
-                }
+                inventory.update_mining(
+                    current.as_deref().map(|live| live.campaign_id.as_str()),
+                    update.inventory,
+                );
                 if update.failed {
                     inventory.finish(Err("Could not refresh the mining inventory."));
                 }
@@ -512,6 +513,7 @@ impl Miner {
                 }
             }
             Event::Finished(result) => {
+                inventory.update_mining(None, None);
                 inventory.loading = false;
                 *self = match result {
                     Ok(()) => Self::Stopped,

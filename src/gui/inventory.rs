@@ -57,6 +57,7 @@ pub struct Inventory {
     pub loading: bool,
     pub error: Option<&'static str>,
     filter: Filter,
+    mining_campaign_id: Option<String>,
     pub selected: Option<String>,
     visible_indices: Vec<usize>,
     query: String,
@@ -127,6 +128,19 @@ impl Inventory {
                 }
                 self.rebuild_visible();
             }
+        }
+    }
+
+    pub fn update_mining(&mut self, campaign_id: Option<&str>, snapshot: Option<Dashboard>) {
+        let switched = self.mining_campaign_id.as_deref() != campaign_id;
+        if switched {
+            self.mining_campaign_id = campaign_id.map(str::to_owned);
+        }
+        if let Some(snapshot) = snapshot {
+            self.finish(Ok(snapshot));
+        } else if switched && self.filter == Filter::Linked {
+            // The miner can change campaigns without fetching a new inventory.
+            self.rebuild_visible();
         }
     }
 
@@ -234,6 +248,10 @@ impl Inventory {
     // Rendering and scrolling can then share one search without cloning campaigns.
     fn rebuild_visible(&mut self) {
         self.visible_indices.clear();
+        let pinned = self
+            .mining_campaign_id
+            .as_ref()
+            .filter(|_| self.filter == Filter::Linked);
         if let Some(snapshot) = &self.snapshot {
             for (index, campaign) in snapshot.campaigns.iter().enumerate() {
                 if !self.excluded.contains(&campaign.game)
@@ -246,7 +264,11 @@ impl Inventory {
                             .iter()
                             .any(|reward| reward.name.to_lowercase().contains(&self.query)))
                 {
-                    self.visible_indices.push(index);
+                    if pinned == Some(&campaign.id) {
+                        self.visible_indices.insert(0, index);
+                    } else {
+                        self.visible_indices.push(index);
+                    }
                 }
             }
         }
@@ -353,6 +375,29 @@ mod tests {
     }
 
     #[test]
+    fn mining_respects_exclusions_and_final_claims_in_linked() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let mut data = snapshot();
+        data.campaigns[0].starts_at = now;
+        data.campaigns[0].ends_at = now + chrono::Duration::hours(1);
+        data.campaigns[1].ends_at = now + chrono::Duration::hours(2);
+        let mut state = Inventory::default();
+        state.change_filter(Filter::Linked);
+        state.update_mining(Some("B"), Some(data.clone()));
+        assert_eq!(ids(&state), ["B", "A"]);
+        state.set_exclusions(&["B".into()].into());
+        assert_eq!(ids(&state), ["A"]);
+        state.set_exclusions(&Default::default());
+        assert_eq!(ids(&state), ["B", "A"]);
+
+        data.campaigns[1].drops[0].claimed = true;
+        state.update_mining(Some("B"), Some(data));
+        assert_eq!(ids(&state), ["A"]);
+        state.change_filter(Filter::Completed);
+        assert_eq!(ids(&state), ["B"]);
+    }
+
+    #[test]
     fn expired_campaigns_stay_last_across_games_and_drop_out_of_linked_on_tick() {
         let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         let entry = |id: &str, game: &str, status, hours| Campaign {
@@ -376,6 +421,7 @@ mod tests {
         assert_eq!(state.selected.as_deref(), Some("soon"));
 
         state.change_filter(Filter::Linked);
+        state.update_mining(Some("soon"), None);
         assert_eq!(ids(&state), ["soon", "next", "later", "warframe"]);
         assert_eq!(state.linked_counts(), Some((3, 1)));
         assert!(state.tick(now + chrono::Duration::hours(1)));
