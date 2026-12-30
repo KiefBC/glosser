@@ -175,64 +175,28 @@ impl Glosser {
                             .child(search_input(&self.search)),
                     ),
             )
-            .child(
+            .child(row().gap(px(3.)).children(Filter::OPTIONS.map(|filter| {
+                let selected = filter == self.inventory.filter();
                 row()
-                    .gap(px(3.))
-                    .children(Filter::OPTIONS.map(|filter| {
-                        let selected = filter == self.inventory.filter();
-                        row()
-                            .id(filter.label())
-                            .h(px(26.))
-                            .justify_center()
-                            .px_2()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .when(selected, |el| el.bg(selection()))
-                            .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
-                            .child(
-                                label(filter.label(), 12., if selected { ACCENT } else { MUTED })
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.focus.focus(window);
-                                this.inventory.change_filter(filter);
-                                this.reveal_selection();
-                                cx.notify();
-                            }))
-                    }))
-                    .child(div().flex_1())
+                    .id(filter.label())
+                    .h(px(26.))
+                    .justify_center()
+                    .px_2()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(selection()))
+                    .when(!selected, |el| el.hover(|el| el.bg(rgb(SURFACE))))
                     .child(
-                        row()
-                            .id("show-completed")
-                            .gap_2()
-                            .cursor_pointer()
-                            .child(
-                                row()
-                                    .size(px(14.))
-                                    .justify_center()
-                                    .rounded(px(3.))
-                                    .when_else(
-                                        self.inventory.show_completed(),
-                                        |el| {
-                                            el.bg(gradient(ACTION.map(rgb))).child(icon(
-                                                IconName::Check,
-                                                12.,
-                                                ACTION_INK,
-                                            ))
-                                        },
-                                        |el| el.border_1().border_color(rgb(MUTED)),
-                                    ),
-                            )
-                            .child(label("Show completed", 12., MUTED))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus.focus(window);
-                                this.inventory
-                                    .set_show_completed(!this.inventory.show_completed());
-                                this.reveal_selection();
-                                cx.notify();
-                            })),
-                    ),
-            )
+                        label(filter.label(), 12., if selected { ACCENT } else { MUTED })
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus.focus(window);
+                        this.inventory.change_filter(filter);
+                        this.reveal_selection();
+                        cx.notify();
+                    }))
+            })))
     }
 
     pub(super) fn campaigns(&self, visible: &[&Campaign], cx: &Context<Self>) -> Div {
@@ -317,5 +281,13 @@ mod tests {
             assert_eq!(neighbor(3, 6, key), 4);
             assert_eq!(neighbor(5, 6, key), 5);
         }
+    }
+
+    #[test]
+    fn filter_tabs_place_completed_fifth_after_expired() {
+        assert_eq!(
+            Filter::OPTIONS.map(Filter::label),
+            ["All", "Linked", "Upcoming", "Expired", "Completed"]
+        );
     }
 }

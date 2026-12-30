@@ -243,11 +243,17 @@ impl Glosser {
                 "No linked campaigns",
                 "Link a game account on Twitch, then refresh your inventory.",
             )
+        } else if filtered && !self.inventory.has_filters() {
+            (
+                IconName::Inbox,
+                "No pending campaigns",
+                "Check the Completed and Expired tabs or review Exclusions in Settings.",
+            )
         } else if filtered {
             (
                 IconName::Search,
                 "No matching campaigns",
-                "Try showing completed campaigns, changing your search or checking Exclusions in Settings.",
+                "Try another tab or search term, or check Exclusions in Settings.",
             )
         } else if self.inventory.loading {
             (
@@ -293,7 +299,7 @@ impl Glosser {
                     )
                 },
             )
-            .when(filtered, |el| {
+            .when(filtered && self.inventory.has_filters(), |el| {
                 el.child(
                     label("Clear filters", 13., ACCENT)
                         .id("clear-filters")
@@ -303,8 +309,7 @@ impl Glosser {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.search
                                 .update(cx, |state, cx| state.set_value("", window, cx));
-                            this.inventory.change_filter(Filter::All);
-                            this.inventory.set_show_completed(true);
+                            this.inventory.clear_filters();
                             this.reveal_selection();
                             cx.notify();
                         })),

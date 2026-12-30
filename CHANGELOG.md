@@ -6,7 +6,12 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ### Changed
 
+- **Campaigns** now lists the earliest deadlines first across games. The **Completed** tab replaces the **Show completed** checkbox.
 - Desktop builds now skip pull requests that only update documentation or the README screenshot and video.
+
+### Fixed
+
+- **Linked** hides expired campaigns. **Expired** includes every ended campaign Twitch returns, even for unlinked accounts and campaigns you’ve completed.
 
 ## [1.0.0] - 2026-12-30
 

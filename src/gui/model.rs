@@ -189,6 +189,11 @@ impl Campaign {
             .any(|r| !r.claimed && (r.required > 0 || r.claimable))
     }
 
+    pub fn is_completed(&self) -> bool {
+        // Twitch can return a campaign summary without any reward details.
+        !self.has_pending_drops() && self.drops.iter().any(|drop| drop.claimed)
+    }
+
     pub fn account_link(&self) -> Option<url::Url> {
         if self.linked {
             return None;

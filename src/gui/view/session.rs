@@ -1,5 +1,5 @@
 use super::*;
-use crate::{inventory::Inventory, mining::ChannelRow, priorities};
+use crate::{mining::ChannelRow, priorities};
 use gpui_component::{
     button::{Button, ButtonVariants},
     menu::{DropdownMenu, PopupMenuItem},
@@ -25,24 +25,6 @@ fn playback(active: bool, color: u32) -> impl IntoElement {
         },
     )
     .size(px(14.))
-}
-
-fn reveal_current(inventory: &mut Inventory, id: &str) {
-    let Some(campaign) = inventory
-        .snapshot()
-        .and_then(|snapshot| snapshot.campaigns.iter().find(|campaign| campaign.id == id))
-    else {
-        return;
-    };
-    let completed = !campaign.has_pending_drops();
-    inventory.search("");
-    inventory.change_filter(Filter::All);
-    if completed {
-        inventory.set_show_completed(true);
-    }
-    if inventory.visible().any(|campaign| campaign.id == id) {
-        inventory.selected = Some(id.to_owned());
-    }
 }
 
 fn indicator(text: &'static str, tint: u32) -> Div {
@@ -108,7 +90,7 @@ impl Glosser {
                         this.search
                             .update(cx, |state, cx| state.set_value("", window, cx));
                         this.monitor.page = Page::Campaigns;
-                        reveal_current(&mut this.inventory, &id);
+                        this.inventory.reveal(&id);
                         this.reveal_selection();
                         cx.notify();
                     }))
@@ -244,13 +226,7 @@ impl Glosser {
                     )
                     .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
             )
-            .when_some(self.inventory.snapshot(), |el, snapshot| {
-                let linked = snapshot
-                    .campaigns
-                    .iter()
-                    .filter(|c| c.linked && !self.settings.is_excluded(&c.game));
-                let active = linked.clone().filter(|c| c.status == "Active").count();
-                let upcoming = linked.filter(|c| c.status == "Upcoming").count();
+            .when_some(self.inventory.linked_counts(), |el, (active, upcoming)| {
                 el.child(separator(44.)).child(
                     column()
                         .flex_none()
@@ -472,7 +448,7 @@ impl Glosser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Dashboard;
+    use crate::{inventory::Inventory, model::Dashboard};
 
     fn campaign(id: &str) -> Campaign {
         Campaign {
@@ -541,14 +517,36 @@ mod tests {
         inventory.search("other");
         inventory.change_filter(Filter::Upcoming);
         assert_eq!(inventory.selected.as_deref(), Some("other"));
-        reveal_current(&mut inventory, "active");
+        inventory.reveal("active");
         assert_eq!(inventory.selected.as_deref(), Some("active"));
         assert_eq!(inventory.filter(), Filter::All);
-        assert!(!inventory.show_completed());
+        assert!(!inventory.has_filters());
         inventory.set_exclusions(&["Same game".into()].into());
-        reveal_current(&mut inventory, "active");
+        inventory.reveal("active");
         assert_eq!(inventory.selected.as_deref(), Some("other"));
-        assert!(!inventory.show_completed());
+    }
+
+    #[test]
+    fn session_shortcut_switches_to_completed_or_expired_when_no_pending_drops_remain() {
+        let mut inventory = Inventory::default();
+        let mut done = campaign("done");
+        done.drops[0].claimed = true;
+        let mut past = campaign("past");
+        past.status = "Expired".into();
+        past.drops.clear();
+        inventory.finish(Ok(Dashboard {
+            campaigns: vec![done, past],
+            history: Default::default(),
+            updated_at: String::new(),
+        }));
+
+        inventory.search("unrelated");
+        inventory.reveal("done");
+        assert_eq!(inventory.filter(), Filter::Completed);
+        assert_eq!(inventory.selected.as_deref(), Some("done"));
+        inventory.reveal("past");
+        assert_eq!(inventory.filter(), Filter::Expired);
+        assert_eq!(inventory.selected.as_deref(), Some("past"));
     }
 
     #[test]

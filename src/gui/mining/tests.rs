@@ -758,8 +758,11 @@ async fn mining_refresh_keeps_unlinked_campaigns_browsable_but_out_of_claims_and
     };
     let linked = campaign("1", true);
     let unlinked = campaign("2", false);
+    let mut expired = campaign("3", false);
+    expired["status"] = json!("EXPIRED");
+    expired["timeBasedDrops"][0]["self"] = json!({"isClaimed":true});
     let ongoing = json!({"dropCampaignsInProgress":[linked],"gameEventDrops":[]});
-    let available = json!([{"id":"2","status":"ACTIVE"}]);
+    let available = json!([{"id":"2","status":"ACTIVE"}, expired]);
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
             let body = req.body_json::<serde_json::Value>().unwrap();
@@ -789,11 +792,18 @@ async fn mining_refresh_keeps_unlinked_campaigns_browsable_but_out_of_claims_and
         assert_eq!(client.inventory.len(), 1);
         assert!(!client.campaigns.contains_key("2"));
         assert!(!client.drops.contains_key("2"));
+        assert!(!client.drops.contains_key("3"));
         let update = Update::snapshot(&client, InventoryStatus::Ready, &mut None);
         inventory.finish(Ok(update.inventory.unwrap()));
     }
     assert_eq!(inventory.visible().count(), 2);
     assert_eq!(priorities::games(&settings, &inventory), ["Game 1"]);
+    for filter in [Filter::Expired, Filter::Completed] {
+        inventory.change_filter(filter);
+        assert_eq!(inventory.visible().len(), 1);
+        assert_eq!(inventory.selected.as_deref(), Some("3"));
+    }
+    inventory.change_filter(Filter::All);
     inventory.search("Game 2");
     assert_eq!(inventory.selected.as_deref(), Some("2"));
     let event = json!({"type":"drop-claim","data":{"drop_id":"2","drop_instance_id":"fixture"}});
