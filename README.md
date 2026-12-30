@@ -38,7 +38,7 @@ Choose the download for your computer from [Releases](https://github.com/KiefBC/
 
 **Updating on Windows** — Quit Glosser, replace `glosser.exe` in the same folder and leave `GlosserData` in place. When upgrading from a build that used Windows AppData, open the new EXE in the folder where you want to keep your data. The first copy you launch imports your settings, history, artwork and login.
 
-**NixOS** users can run `nix-build` in the repository and then `./result/bin/glosser`. Under WSL, use WSLg to run the Linux app or extract the Windows ZIP on Windows. Each system keeps its own sign-in.
+**NixOS** users with flakes enabled can launch Glosser with `nix run .` from the repository root. See the [Nix flake instructions](packaging/README.md#nixos-and-wsl) for setup and build commands. Under WSL, use WSLg to run the Linux app or extract the Windows ZIP on Windows. Each system keeps its own sign-in.
 
 Linux needs an X11 or Wayland desktop and a working Vulkan driver. See [Linux dependencies](packaging/README.md#linux) for the libraries used by the archive. Windows downloads are unsigned. Mac builds are ad hoc signed. You can check the downloaded file against the release’s `SHA256SUMS` with `Get-FileHash` in PowerShell, `sha256sum` on Linux, or `shasum -a 256` on macOS.
 
