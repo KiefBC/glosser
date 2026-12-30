@@ -12,7 +12,7 @@
 Glosser mines Twitch Drops in the background without playing video. It selects **one eligible channel at a time** based on your game priorities and switches channels as needed. By default, it claims rewards as you earn them.
 
 <details>
-<summary>Watch a 15-second dashboard tour with sample data</summary>
+<summary><strong>Watch a 15-second dashboard tour with sample data</strong></summary>
 
 https://github.com/user-attachments/assets/3a191da2-53bc-46f2-9fbd-4a1970a6e261
 
