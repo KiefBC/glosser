@@ -4,6 +4,10 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Glosser keeps your saved game priorities, auto-claim choice and other preferences when a setting such as `dark_mode` is missing from `settings.json`.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

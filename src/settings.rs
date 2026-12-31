@@ -9,26 +9,22 @@ use crate::constants::{DEFAULT_LANG, PriorityMode};
 
 /// Settings stored in the settings file
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SettingsFile {
     pub proxy: Option<String>,
     pub language: String,
+    // Older releases reject the entire settings file if this field is absent.
     pub dark_mode: bool,
     pub exclude: HashSet<String>,
     pub priority: Vec<String>,
     pub autostart_tray: bool,
     pub connection_quality: u8,
     pub tray_notifications: bool,
-    #[serde(default = "default_auto_claim")]
     pub auto_claim: bool,
-    #[serde(default)]
     pub background_mining: bool,
     pub enable_badges_emotes: bool,
     pub available_drops_check: bool,
     pub priority_mode: PriorityMode,
-}
-
-fn default_auto_claim() -> bool {
-    true
 }
 
 impl Default for SettingsFile {
@@ -42,7 +38,7 @@ impl Default for SettingsFile {
             autostart_tray: false,
             connection_quality: 1,
             tray_notifications: true,
-            auto_claim: default_auto_claim(),
+            auto_claim: true,
             background_mining: false,
             enable_badges_emotes: false,
             available_drops_check: false,
@@ -324,6 +320,32 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_dark_mode_preserves_priorities_and_auto_claim_opt_out() {
+        let mut saved = serde_json::to_value(SettingsFile::default()).unwrap();
+        saved.as_object_mut().unwrap().remove("dark_mode");
+        saved["priority"] = serde_json::json!(["Example"]);
+        saved["auto_claim"] = false.into();
+
+        let loaded: SettingsFile = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.priority, ["Example"]);
+        assert!(!loaded.auto_claim);
+        assert_eq!(serde_json::to_value(loaded).unwrap()["dark_mode"], false);
+    }
+
+    #[test]
+    fn partial_settings_keep_explicit_values_and_use_normal_defaults() {
+        let loaded: SettingsFile = serde_json::from_value(serde_json::json!({
+            "dark_mode": true,
+            "tray_notifications": false
+        }))
+        .unwrap();
+        assert!(loaded.dark_mode);
+        assert!(!loaded.tray_notifications);
+        assert!(loaded.auto_claim);
+        assert_eq!(loaded.connection_quality, 1);
+    }
 
     #[test]
     fn auto_claim_defaults_on_for_new_and_existing_users_and_persists_opt_out() {
