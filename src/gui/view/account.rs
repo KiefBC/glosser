@@ -20,13 +20,7 @@ fn button(
 
 impl Glosser {
     pub(super) fn account_view(&self, cx: &Context<Self>) -> Div {
-        let cancel = || {
-            button("Cancel", false, cx, |this, window, cx| {
-                this.panel = None;
-                this.focus.focus(window);
-                cx.notify();
-            })
-        };
+        let cancel = || button("Cancel", false, cx, Self::dismiss_account_panel);
         let content = column()
             .gap_3()
             .flex_none()

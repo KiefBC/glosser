@@ -392,8 +392,7 @@ impl Glosser {
         let key = &event.keystroke;
         match key.key.as_str() {
             "escape" if self.panel.as_ref().is_some_and(Panel::cancellable) => {
-                self.panel = None;
-                cx.notify();
+                self.dismiss_account_panel(window, cx);
             }
             "enter"
                 if self.source == Source::SignedOut

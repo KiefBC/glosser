@@ -79,7 +79,7 @@ pub fn prepare_storage() -> anyhow::Result<()> {
     twitch_miner::paths::prepare_storage(&path)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Saved,
     Environment,
@@ -87,8 +87,12 @@ pub enum Source {
 }
 
 impl Source {
+    fn has_environment_token() -> bool {
+        std::env::var("TWITCH_AUTH_TOKEN").is_ok()
+    }
+
     pub fn detect() -> Self {
-        if std::env::var("TWITCH_AUTH_TOKEN").is_ok() {
+        if Self::has_environment_token() {
             Self::Environment
         } else if cookies_path()
             .ok()
@@ -107,22 +111,6 @@ impl Source {
         }
         *self = Self::SignedOut;
         Ok(())
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum LoginRoute {
-    Environment,
-    DefaultBrowser,
-}
-
-impl LoginRoute {
-    fn primary(detected: Source) -> Self {
-        if detected == Source::Environment {
-            Self::Environment
-        } else {
-            Self::DefaultBrowser
-        }
     }
 }
 
@@ -287,6 +275,12 @@ impl Panel {
 }
 
 impl Glosser {
+    pub(super) fn dismiss_account_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.focus.focus(window);
+        cx.notify();
+    }
+
     pub fn account_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing
             || self.inventory.loading
@@ -301,13 +295,12 @@ impl Glosser {
             cx.notify();
             return;
         }
-        match LoginRoute::primary(Source::detect()) {
-            LoginRoute::Environment => {
-                self.panel = None;
-                self.source = Source::Environment;
-                self.refresh(cx);
-            }
-            LoginRoute::DefaultBrowser => self.manual_login(window, cx),
+        if Source::has_environment_token() {
+            self.panel = None;
+            self.source = Source::Environment;
+            self.refresh(cx);
+        } else {
+            self.manual_login(window, cx);
         }
     }
 

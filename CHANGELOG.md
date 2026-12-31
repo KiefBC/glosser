@@ -4,6 +4,11 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Glosser keeps your saved game priorities, auto-claim choice and other preferences when a setting such as `dark_mode` is missing from `settings.json`.
+- Pressing Escape to cancel sign-in returns focus to the dashboard so you can press Enter to try again.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

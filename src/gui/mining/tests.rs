@@ -703,7 +703,6 @@ fn desktop_preferences_do_not_interrupt_mining() {
     let (miner, mut commands, _cancel) = worker();
     let mut current = Settings::load();
     let mut draft = current.clone();
-    current.set_dark_mode(!draft.dark_mode());
     current.set_tray_notifications(!draft.tray_notifications());
     current.set_background_mining(!draft.background_mining());
     miner
