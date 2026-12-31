@@ -1,5 +1,5 @@
 use super::*;
-use crate::priorities::Section;
+use crate::{priorities::Section, updates::RELEASES_URL};
 use gpui::{ease_in_out, Animation, AnimationExt};
 use std::time::Duration;
 
@@ -49,6 +49,40 @@ fn tool(
         .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
 }
 
+fn update_link(version: &semver::Version, compact: bool) -> impl IntoElement {
+    let version = version.clone();
+    let caption: SharedString = if compact {
+        "Update".into()
+    } else {
+        format!("v{version} available").into()
+    };
+    row()
+        .id("view-release")
+        .flex_none()
+        .max_w(px(160.))
+        .h(px(28.))
+        .px_2()
+        .gap_1p5()
+        .rounded(px(5.))
+        .bg(selection())
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(SURFACE)))
+        .child(
+            label(caption, 12., ACCENT)
+                .font_weight(FontWeight::SEMIBOLD)
+                .min_w_0()
+                .truncate(),
+        )
+        .child(icon(IconName::ExternalLink, 13., ACCENT))
+        .tooltip(move |window, cx| {
+            Tooltip::new(format!(
+                "Glosser v{version} is available · View release on GitHub"
+            ))
+            .build(window, cx)
+        })
+        .on_click(|_, _, cx| cx.open_url(RELEASES_URL))
+}
+
 impl Glosser {
     fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window);
@@ -66,7 +100,9 @@ impl Glosser {
     }
 
     pub(super) fn navigation(&self, signed_in: bool, width: f32, cx: &Context<Self>) -> Div {
-        let captions = !signed_in || self.editor.is_some() || width >= 920.;
+        let show_tabs = signed_in && self.editor.is_none();
+        let update = self.updates.available().filter(|_| self.panel.is_none());
+        let captions = !show_tabs || width >= if update.is_some() { 960. } else { 920. };
         let bar = row()
             .flex_none()
             .h(px(HEADER_HEIGHT))
@@ -96,8 +132,8 @@ impl Glosser {
                             }))
                     }),
             )
-            .child(div().w(px(20.)).flex_none())
-            .when(signed_in && self.editor.is_none(), |el| {
+            .child(div().w(px(GUTTER)))
+            .when(show_tabs, |el| {
                 el.children(
                     [
                         (Page::Campaigns, "Campaigns", IconName::LayoutDashboard),
@@ -119,7 +155,10 @@ impl Glosser {
                     }),
                 )
             })
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .when_some(update, |el, version| {
+                el.child(update_link(version, show_tabs && width < 1000.))
+            });
         let bar = bar.when(
             self.desktop.can_background() && self.panel.is_none(),
             |el| {
@@ -153,19 +192,16 @@ impl Glosser {
                 })),
             )
         })
-        .when(
-            signed_in && self.editor.is_none() && !self.inventory.loading,
-            |el| {
-                el.child(
-                    tool(
-                        "sign-out",
-                        "Sign out",
-                        IconName::CircleUser,
-                        captions.then_some("Sign out"),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.account_action(window, cx))),
+        .when(show_tabs && !self.inventory.loading, |el| {
+            el.child(
+                tool(
+                    "sign-out",
+                    "Sign out",
+                    IconName::CircleUser,
+                    captions.then_some("Sign out"),
                 )
-            },
-        )
+                .on_click(cx.listener(|this, _, window, cx| this.account_action(window, cx))),
+            )
+        })
     }
 }

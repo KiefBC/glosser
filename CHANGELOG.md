@@ -4,6 +4,10 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+### Added
+
+- Glosser checks for stable releases at startup and daily. A link in the header opens the latest release on GitHub. You can check manually or turn off automatic checks in **Settings → General**.
+
 ### Fixed
 
 - Glosser keeps your saved game priorities, auto-claim choice and other preferences when a setting such as `dark_mode` is missing from `settings.json`.

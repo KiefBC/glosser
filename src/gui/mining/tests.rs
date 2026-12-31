@@ -705,6 +705,7 @@ fn desktop_preferences_do_not_interrupt_mining() {
     let mut draft = current.clone();
     current.set_tray_notifications(!draft.tray_notifications());
     current.set_background_mining(!draft.background_mining());
+    current.set_check_for_updates(!draft.check_for_updates());
     miner
         .save_settings(&current, &mut draft, &Inventory::default())
         .unwrap();

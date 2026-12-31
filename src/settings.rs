@@ -20,6 +20,7 @@ pub struct SettingsFile {
     pub autostart_tray: bool,
     pub connection_quality: u8,
     pub tray_notifications: bool,
+    pub check_for_updates: bool,
     pub auto_claim: bool,
     pub background_mining: bool,
     pub enable_badges_emotes: bool,
@@ -38,6 +39,7 @@ impl Default for SettingsFile {
             autostart_tray: false,
             connection_quality: 1,
             tray_notifications: true,
+            check_for_updates: true,
             auto_claim: true,
             background_mining: false,
             enable_badges_emotes: false,
@@ -187,6 +189,10 @@ impl Settings {
         self.settings.tray_notifications
     }
 
+    pub fn check_for_updates(&self) -> bool {
+        self.settings.check_for_updates
+    }
+
     pub fn auto_claim(&self) -> bool {
         self.settings.auto_claim
     }
@@ -241,6 +247,11 @@ impl Settings {
 
     pub fn set_tray_notifications(&mut self, tray_notifications: bool) {
         self.settings.tray_notifications = tray_notifications;
+        self.alter();
+    }
+
+    pub fn set_check_for_updates(&mut self, value: bool) {
+        self.settings.check_for_updates = value;
         self.alter();
     }
 
@@ -345,6 +356,22 @@ mod tests {
         assert!(!loaded.tray_notifications);
         assert!(loaded.auto_claim);
         assert_eq!(loaded.connection_quality, 1);
+    }
+
+    #[test]
+    fn older_profiles_enable_update_checks_without_resetting_preferences() {
+        let mut loaded: SettingsFile = serde_json::from_value(serde_json::json!({
+            "priority": ["Example"], "tray_notifications": false, "auto_claim": false
+        }))
+        .unwrap();
+        assert!(loaded.check_for_updates);
+        loaded.check_for_updates = false;
+        let saved = serde_json::to_value(loaded).unwrap();
+        let restored: SettingsFile = serde_json::from_value(saved).unwrap();
+        assert!(!restored.check_for_updates);
+        assert_eq!(restored.priority, ["Example"]);
+        assert!(!restored.tray_notifications);
+        assert!(!restored.auto_claim);
     }
 
     #[test]

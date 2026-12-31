@@ -113,13 +113,21 @@ To keep mining, [enable background mining](README.md#keep-mining-in-the-backgrou
 
 ### Drop notifications don’t appear
 
-In **Settings → General**, enable **Drop notifications** and click **Save & apply**. Reopen **General** and click **Send test notification**.
+In **Settings → General**, enable **Desktop notifications** and click **Save & apply**. Reopen **General** and click **Send test notification**.
 
 - On **macOS**, allow notifications from **Script Editor**.
 - On **Windows**, check notification permissions for Glosser. It registers for notifications under your user account on first use.
 - On **Linux**, check that your desktop notification service is running.
 
 ## Updates and saved data
+
+### How do I check for updates?
+
+Glosser shows your installed version beside its name. The desktop app checks GitHub for a newer stable release at startup and once a day while open, even when you’re signed out. It sends no Twitch credentials to GitHub.
+
+Click the version notice in the header (**Update** in a narrow window) to open the [latest release](https://github.com/KiefBC/glosser/releases/latest). If Glosser finds an update while in the background, it also sends an alert when **Desktop notifications** are enabled. Downloads and installation are manual.
+
+In **Settings → General → Updates**, click **Check now** to check immediately. To stop scheduled checks, turn off **Automatically check for updates** and click **Save & apply**. You can still check manually. If an automatic check fails, Glosser retries in an hour.
 
 ### Where are my files?
 
