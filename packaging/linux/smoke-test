@@ -10,6 +10,7 @@ unset TWITCH_AUTH_TOKEN WAYLAND_DISPLAY ZED_HEADLESS
 legacy="$XDG_DATA_HOME/twitch-miner"
 data="$XDG_DATA_HOME/glosser"
 mkdir -p "$legacy"
+printf '%s' '{"check_for_updates":false}' >"$legacy/settings.json"
 printf '%s' '{"www.twitch.tv":[{"name":"unique_id","value":"packaging-fixture","domain":"www.twitch.tv","path":"/","secure":true,"http_only":true}]}' >"$legacy/cookies"
 
 # Acknowledge browser launches without visiting Twitch or recording the URL.

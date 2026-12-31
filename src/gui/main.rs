@@ -11,6 +11,7 @@ mod monitor;
 mod priorities;
 #[cfg(unix)]
 mod shutdown;
+mod updates;
 mod view;
 
 use account::{Panel, Source};
@@ -27,6 +28,7 @@ use inventory::Inventory;
 use mining::{Miner, Session};
 use monitor::{Monitor, Page};
 use twitch_miner::settings::Settings;
+use updates::{Check, Updates};
 
 const APP_NAME: &str = "Glosser";
 const APP_ID: &str = "app.glosser.desktop";
@@ -39,6 +41,7 @@ struct Glosser {
     miner: Miner,
     monitor: Monitor,
     desktop: desktop::Desktop,
+    updates: Updates,
     worker: Option<mining::Worker>,
     closing: bool,
     settings: Settings,
@@ -95,6 +98,7 @@ impl Glosser {
         });
         cx.on_app_quit(|this, _| {
             this.panel = None;
+            this.updates = Updates::default();
             this.miner.stop();
             if let Some(worker) = this.worker.take() {
                 worker.finish();
@@ -112,6 +116,7 @@ impl Glosser {
             miner: Miner::default(),
             monitor: Monitor::default(),
             desktop: desktop::Desktop::new(window, cx),
+            updates: Updates::default(),
             worker: None,
             closing: false,
             settings: Settings::load(),
@@ -137,6 +142,7 @@ impl Glosser {
         Theme::change(ThemeMode::Dark, None, cx);
         this.inventory.set_exclusions(this.settings.exclude());
         this.refresh(cx);
+        this.check_for_updates(Check::Startup, cx);
         cx.spawn(async move |this, cx| loop {
             let elapsed = chrono::Utc::now().timestamp_millis().rem_euclid(60_000);
             cx.background_executor()
@@ -144,6 +150,7 @@ impl Glosser {
                 .await;
             if this
                 .update(cx, |this, cx| {
+                    this.check_for_updates(Check::Scheduled, cx);
                     if this.inventory.snapshot().is_some() {
                         let selected = this.inventory.selected.clone();
                         if this.inventory.tick(chrono::Utc::now()) {
@@ -187,6 +194,7 @@ impl Glosser {
 
     fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
         self.closing = true;
+        self.updates = Updates::default();
         cx.notify();
         self.miner.request_close()
     }
@@ -358,7 +366,14 @@ impl Glosser {
         {
             Ok(()) => {
                 self.monitor.log("Settings saved.");
+                let restart_checks = editor.draft.check_for_updates()
+                    != self.settings.check_for_updates()
+                    || editor.draft.proxy() != self.settings.proxy();
                 self.settings = self.editor.take().unwrap().draft;
+                if restart_checks {
+                    self.updates = Updates::default();
+                    self.check_for_updates(Check::Scheduled, cx);
+                }
                 self.inventory.set_exclusions(self.settings.exclude());
                 self.reveal_selection();
             }

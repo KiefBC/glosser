@@ -2,7 +2,7 @@
 name = "glosser"
 build = "packaging/windows/build.rs"
 default-run = "twitch-miner"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 authors = ["Your Name"]
 description = "AFK mine timed Twitch drops with automatic claiming and channel switching"
@@ -26,7 +26,7 @@ gpui-ui = [
     "dep:gpui", "dep:gpui-component", "dep:gpui-component-assets",
     "dep:tray-icon", "dep:notify-rust", "dep:winrt-toast-reborn",
     "dep:raw-window-handle", "dep:windows-sys", "dep:libc", "dep:wayland-client",
-    "dep:embed-resource", "dep:image", "dep:resvg",
+    "dep:embed-resource", "dep:image", "dep:resvg", "dep:semver",
 ]
 
 [dependencies]
@@ -68,6 +68,7 @@ clap = { version = "4", features = ["derive"] }
 
 # Utilities
 rand = "0.8"
+semver = { version = "1", optional = true }
 url = "2"
 parking_lot = "0.12"
 base64 = "0.23"

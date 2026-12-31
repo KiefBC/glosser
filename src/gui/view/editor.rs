@@ -1,5 +1,6 @@
 use super::*;
 use crate::priorities::{self, Editor, Section};
+use crate::updates::Check;
 use twitch_miner::{constants::PriorityMode, settings::Settings};
 
 fn action(
@@ -153,6 +154,7 @@ impl Glosser {
 
     fn general(&self, settings: &Settings, cx: &Context<Self>) -> Div {
         let quality = settings.connection_quality().clamp(1, 6);
+        let checking = self.updates.checking();
         let general = column()
             .gap_2()
             .flex_none()
@@ -199,8 +201,8 @@ impl Glosser {
                 ))
             })
             .child(toggle(
-                "Drop notifications",
-                "Notify me when Twitch confirms a reward claim.",
+                "Desktop notifications",
+                "Notify me about claimed drops and updates found while Glosser is in the background.",
                 settings.tray_notifications(),
                 cx,
                 Settings::set_tray_notifications,
@@ -234,6 +236,27 @@ impl Glosser {
                             MUTED
                         },
                     )),
+            )
+            .child(heading("Updates"))
+            .child(toggle(
+                "Automatically check for updates",
+                "Check GitHub at startup and daily while Glosser is open. You choose when to install.",
+                settings.check_for_updates(),
+                cx,
+                Settings::set_check_for_updates,
+            ))
+            .child(
+                row()
+                    .gap_3()
+                    .child(label(self.updates.message(), 13., MUTED).flex_1())
+                    .child(
+                        secondary_button("check-for-updates", "Check now", !checking)
+                            .when(!checking, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_for_updates(Check::Manual, cx)
+                                }))
+                            }),
+                    ),
             );
         general
             .child(heading("Network"))

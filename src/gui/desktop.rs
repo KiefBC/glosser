@@ -406,11 +406,19 @@ impl Desktop {
         }
     }
 
+    pub(super) fn update_available(&mut self, version: &semver::Version) {
+        self.send(
+            APP_NAME,
+            format!("Glosser v{version} is available"),
+            "Open the dashboard to view the release on GitHub.".into(),
+        );
+    }
+
     pub fn test_alert(&mut self) {
         self.send(
             APP_NAME,
             "Test notification".into(),
-            "You’ll see a notification here when Twitch confirms a drop.".into(),
+            "You’ll see alerts here for claimed drops and new versions.".into(),
         );
     }
 

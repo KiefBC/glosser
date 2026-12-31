@@ -43,6 +43,8 @@ Download your build from [Releases](https://github.com/KiefBC/glosser/releases).
 
 Windows builds are unsigned. Mac builds are ad hoc signed. See [download verification and launch help](TROUBLESHOOTING.md#installation-and-launch).
 
+Glosser [checks for updates](TROUBLESHOOTING.md#how-do-i-check-for-updates) at startup and daily. When a new version is available, click the notice in the header to open the release on GitHub. You choose when to download and install it.
+
 ## Sign in to Twitch
 
 1. Click **Sign in with Twitch** and approve the request in your browser.
