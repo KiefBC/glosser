@@ -275,6 +275,12 @@ impl Panel {
 }
 
 impl Glosser {
+    pub(super) fn dismiss_account_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.focus.focus(window);
+        cx.notify();
+    }
+
     pub fn account_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing
             || self.inventory.loading

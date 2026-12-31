@@ -12,6 +12,16 @@ data="$XDG_DATA_HOME/glosser"
 mkdir -p "$legacy"
 printf '%s' '{"www.twitch.tv":[{"name":"unique_id","value":"packaging-fixture","domain":"www.twitch.tv","path":"/","secure":true,"http_only":true}]}' >"$legacy/cookies"
 
+# Acknowledge browser launches without visiting Twitch or recording the URL.
+export BROWSER="$work/browser"
+cat >"$BROWSER" <<'EOF'
+#!/bin/sh
+case "$1" in
+    https://id.twitch.tv/oauth2/authorize\?*) touch "$HOME/login-started" ;;
+esac
+EOF
+chmod +x "$BROWSER"
+
 # The desktop launcher, installed binary and tarball must all refer to the same app.
 tar -xzf "$1" -C "$work"
 binary=$(command -v glosser)
@@ -45,6 +55,16 @@ if [ "$colors" -le 16 ]; then
     echo "Glosser did not render the sign-in dashboard" >&2
     exit 1
 fi
+# Escape must return focus to the dashboard so Enter can start sign-in again.
+for attempt in 1 2; do
+    xdotool key --clearmodifiers Return
+    if ! timeout 10 sh -c 'until [ -f login-started ]; do sleep 0.1; done'; then
+        echo "Enter did not start sign-in on attempt $attempt" >&2
+        exit 1
+    fi
+    rm "$work/login-started"
+    xdotool key --clearmodifiers Escape
+done
 xdotool key --clearmodifiers ctrl+q
 timeout 15 tail --pid="$app" -f /dev/null
 wait "$app"
