@@ -124,14 +124,12 @@ fn pasted_denial_must_match_the_current_twitch_login() {
 }
 
 #[test]
-fn primary_sign_in_and_retry_use_the_default_browser_without_an_environment_token() {
-    for detected in [Source::SignedOut, Source::Saved] {
-        assert_eq!(LoginRoute::primary(detected), LoginRoute::DefaultBrowser);
-    }
-    assert_eq!(
-        LoginRoute::primary(Source::Environment),
-        LoginRoute::Environment
-    );
+fn in_flight_account_panels_cannot_be_cancelled() {
+    assert!(Panel::Failed(VERIFY).cancellable());
+    assert!(Panel::Confirm(None).cancellable());
+    assert!(Panel::Confirm(Some(VERIFY)).cancellable());
+    assert!(!Panel::Verifying.cancellable());
+    assert!(!Panel::SigningOut.cancellable());
 }
 
 #[test]
@@ -190,12 +188,30 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
         let cookies = cookies_path().unwrap();
         assert_eq!(cookies, directory.join("session.enc"));
         assert_eq!(default_cookies_path(), Some(cookies.clone()));
-        assert!(Source::detect() == Source::SignedOut);
+        if env::var_os("TWITCH_AUTH_TOKEN").is_some() {
+            // Reconnecting with an environment token must leave the saved login intact.
+            store(&cookies, Some(("fixture", 123))).unwrap();
+            let mut source = Source::detect();
+            assert_eq!(source, Source::Environment);
+            source.sign_out().unwrap();
+            assert_eq!(source, Source::SignedOut);
+            assert!(Source::has_environment_token());
+            assert_eq!(
+                CookieStorage::new(cookies)
+                    .get_cookie("auth-token")
+                    .as_deref(),
+                Some("fixture")
+            );
+            return;
+        }
+
+        assert_eq!(Source::detect(), Source::SignedOut);
         store(&cookies, Some(("fixture", 123))).unwrap();
         let mut source = Source::detect();
-        assert!(source == Source::Saved);
+        assert_eq!(source, Source::Saved);
+        assert!(!Source::has_environment_token());
         source.sign_out().unwrap();
-        assert!(Source::detect() == Source::SignedOut);
+        assert_eq!(Source::detect(), Source::SignedOut);
 
         let mut settings = Settings::load();
         settings.set_background_mining(true);
@@ -231,7 +247,8 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
     fs::create_dir_all(&launcher).unwrap();
     let unrelated = launcher.join("cookies");
     fs::write(&unrelated, b"unrelated").unwrap();
-    let child = Command::new(program)
+    let mut child = Command::new(program);
+    child
         .args([
             "--exact",
             "account::tests::desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session",
@@ -242,17 +259,20 @@ fn desktop_storage_ignores_the_launcher_directory_and_shares_the_cli_session() {
         .env("LOCALAPPDATA", &profile)
         .env("XDG_DATA_HOME", &profile)
         .env("XDG_STATE_HOME", profile.join("state"))
-        .env(CHILD, &data)
-        .output()
-        .unwrap();
-    assert!(
-        child.status.success(),
-        "{}",
-        String::from_utf8_lossy(&child.stderr)
-    );
+        .env(CHILD, &data);
+    let run = |command: &mut Command| {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run(&mut child);
     assert!(data.join("session.enc").is_file());
     assert!(!data.join("session.key").exists());
     assert!(key.is_file());
+    run(child.env("TWITCH_AUTH_TOKEN", "environment-fixture"));
     assert_eq!(fs::read(&unrelated).unwrap(), b"unrelated");
     assert_eq!(fs::read_dir(launcher).unwrap().count(), 1);
 }
