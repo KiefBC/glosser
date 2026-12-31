@@ -4,9 +4,16 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-31
+
 ### Added
 
-- Glosser checks for stable releases at startup and daily. A link in the header opens the latest release on GitHub. You can check manually or turn off automatic checks in **Settings → General**.
+- Glosser checks for newer stable releases at startup and once a day while open. Click the notice in the header to view the release on GitHub. You choose when to download and install it.
+- Use **Settings → General → Updates** to check now or turn off automatic checks.
+
+### Changed
+
+- **Drop notifications** is now **Desktop notifications**. It keeps your saved preference and also alerts you when Glosser finds an update in the background.
 
 ### Fixed
 

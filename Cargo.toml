@@ -2,7 +2,7 @@
 name = "glosser"
 build = "packaging/windows/build.rs"
 default-run = "twitch-miner"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 authors = ["Your Name"]
 description = "AFK mine timed Twitch drops with automatic claiming and channel switching"
