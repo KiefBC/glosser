@@ -1,5 +1,6 @@
 [package]
 name = "glosser"
+build = "packaging/windows/build.rs"
 default-run = "twitch-miner"
 version = "1.1.0"
 edition = "2021"
