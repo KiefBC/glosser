@@ -50,7 +50,7 @@ Install the Rust x64 MSVC toolchain and Visual Studio Build Tools with **Desktop
 
 The script finds the SDK shader compiler, runs tests and Clippy with `-Verify`, builds the release executable with its icon and version, then writes `target\release\Glosser-<version>-windows-x86_64.zip`. Use `-VerifyOnly` to stop after tests and Clippy. CI runs this check alongside a separate packaging job. For a custom SDK location, set `$env:GPUI_FXC_PATH` to the full path to `fxc.exe`. The user running the ZIP needs neither Rust nor the SDK.
 
-The ZIP contains only `glosser.exe`. Test it in a writable folder with a disposable Windows profile. Launching a fresh copy can import data from `%LOCALAPPDATA%\Glosser` into `GlosserData` beside the EXE. The session key stays in the profile. Never package the folder from a running installation. See [Where your data lives](../README.md#where-your-data-lives).
+The ZIP contains only `glosser.exe`. Test it in a writable folder with a disposable Windows profile. Launching a fresh copy can import data from `%LOCALAPPDATA%\Glosser` into `GlosserData` beside the EXE. The session key stays in the profile. Never package the folder from a running installation. See [data and key locations](../TROUBLESHOOTING.md#where-are-my-files).
 
 ## macOS
 

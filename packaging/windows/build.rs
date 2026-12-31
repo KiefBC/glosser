@@ -1,5 +1,5 @@
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=packaging/windows/build.rs");
     #[cfg(all(windows, feature = "gpui-ui"))]
     windows_resources().expect("could not embed Glosser's Windows icon and version");
 }
@@ -16,7 +16,7 @@ fn windows_resources() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=packaging/AppIcon.svg");
     println!("cargo:rerun-if-changed=packaging/windows/Glosser.rc.in");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let tree = usvg::Tree::from_data(include_bytes!("packaging/AppIcon.svg"), &Default::default())?;
+    let tree = usvg::Tree::from_data(include_bytes!("../AppIcon.svg"), &Default::default())?;
     let mut frames = Vec::new();
     for size in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
         let mut pixels = tiny_skia::Pixmap::new(size, size).unwrap();
@@ -34,7 +34,7 @@ fn windows_resources() -> Result<(), Box<dyn std::error::Error>> {
 
     let resource = out.join("Glosser.rc");
     let contents = format!(
-        include_str!("packaging/windows/Glosser.rc.in"),
+        include_str!("Glosser.rc.in"),
         version = env!("CARGO_PKG_VERSION"),
         major = env!("CARGO_PKG_VERSION_MAJOR"),
         minor = env!("CARGO_PKG_VERSION_MINOR"),

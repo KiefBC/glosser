@@ -19,12 +19,12 @@
         fileset = lib.fileset.unions [
           ./Cargo.toml
           ./Cargo.lock
-          ./build.rs
           ./src
           ./tests
           ./assets/logos
           ./packaging/AppIcon.svg
           ./packaging/linux/app.glosser.desktop.desktop
+          ./packaging/windows/build.rs
         ];
       };
     in
