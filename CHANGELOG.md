@@ -4,6 +4,8 @@ This file tracks notable changes to Glosser using [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
 ### Added
 
 - The dashboard shows the installed version next to the Glosser name.
