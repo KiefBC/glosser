@@ -82,6 +82,7 @@ impl Glosser {
                     .flex_none()
                     .child(identity::mark(21.))
                     .child(display(crate::APP_NAME, 15.))
+                    .child(label(concat!("v", env!("CARGO_PKG_VERSION")), 11., MUTED))
                     .when(signed_in || self.editor.is_some(), |el| {
                         let hint = if self.editor.is_some() {
                             "Home · Discard unsaved settings"
